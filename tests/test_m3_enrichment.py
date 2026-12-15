@@ -17,6 +17,8 @@ from jobsy.enrichment.salesql import (
     SalesQLMCPClient,
     SalesQLRateLimitError,
     SalesQLRestClient,
+    SalesQLStreamableMCPTransport,
+    build_enrichment_client,
 )
 from jobsy.enrichment.service import enrich_leads
 from jobsy.graph.m3_pipeline import run_m3_pipeline
@@ -110,7 +112,9 @@ def test_no_email_30_day_cooldown(tmp_path: Path) -> None:
     day0 = date(2026, 12, 1)
 
     res0 = enrich_leads(repo, [lead], run_date=day0, client=client, settings=cfg)
-    assert res0.credits_spent == 1
+    assert res0.credits_spent == 0
+    assert repo.get_credits_used_this_month(day0) == 0
+    assert repo.get_daily_requests_used(day0) == 1
     assert len(res0.no_email_leads) == 1
     assert res0.no_email_leads[0].status == LeadStatus.NO_EMAIL
     assert res0.no_email_leads[0].no_email_until == day0 + timedelta(days=30)
@@ -253,7 +257,12 @@ def test_salesql_rest_client_exponential_backoff_and_mcp_adapter(tmp_path: Path)
         }
     )
     mcp_res = mcp_client.lookup_email(
-        Lead(company="McpCo", domain="mcp.ai", founder_name="Asha Rao")
+        Lead(
+            company="McpCo",
+            domain="mcp.ai",
+            founder_name="Asha Rao",
+            founder_linkedin_url="https://linkedin.com/in/asha",
+        )
     )
     assert mcp_res.found is True
     assert mcp_res.email == "asha@mcp.ai"
@@ -299,3 +308,141 @@ def test_m3_pipeline_end_to_end_with_two_source_corroboration(tmp_path: Path) ->
     assert len(result.enriched_leads) == 1
     assert result.enriched_leads[0].email == "rohan@kalaai.in"
     assert result.credits_left == 49
+
+
+@respx.mock
+def test_salesql_streamable_mcp_transport_sse_and_429_backoff() -> None:
+    sleeps: list[float] = []
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = request.content.decode("utf-8")
+        calls.append(body)
+        if '"method":"initialize"' in body or '"method": "initialize"' in body:
+            return httpx.Response(
+                200,
+                headers={"Mcp-Session-Id": "sess-123"},
+                json={"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-03-26"}},
+            )
+        if "notifications/initialized" in body:
+            return httpx.Response(202)
+        if len([c for c in calls if "tools/call" in c]) == 1:
+            return httpx.Response(429, headers={"Retry-After": "2"}, text="burst")
+        sse_body = (
+            'data: {"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text",'
+            '"text":"{\\"plan\\":\\"free\\",\\"credits_remaining\\":42,\\"daily_limit\\":10}"}]}}\n\n'
+        )
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "text/event-stream"},
+            text=sse_body,
+        )
+
+    respx.post("https://mcp.salesql.com/mcp").mock(side_effect=handler)
+
+    with httpx.Client() as http:
+        transport = SalesQLStreamableMCPTransport(
+            "mcp-free-key",
+            max_retries=2,
+            client=http,
+            sleep_fn=sleeps.append,
+        )
+        client = SalesQLMCPClient(transport.call_tool)
+        status = client.get_account_status()
+
+    assert sleeps == [2.0]
+    assert status.plan == "free"
+    assert status.credits_remaining == 42
+    assert status.daily_limit == 10
+
+
+def test_mcp_two_step_search_then_enrich_and_quota_sync(tmp_path: Path) -> None:
+    tool_calls: list[tuple[str, dict[str, Any]]] = []
+
+    def fake_mcp(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        tool_calls.append((tool, args))
+        if tool == "get_account_status":
+            return {"plan": "free", "credits_remaining": 1, "daily_remaining": 5}
+        if tool == "search_people":
+            if args.get("organization_domain") == "missing.in":
+                return {"people": []}
+            return {
+                "people": [
+                    {
+                        "id": "p-99",
+                        "full_name": "Rohan Mehta",
+                        "organization_domain": "kalaai.in",
+                        "linkedin_url": "https://linkedin.com/in/rohan-mehta",
+                    }
+                ]
+            }
+        if tool == "enrich_person":
+            return {
+                "emails": [{"email": "rohan@kalaai.in", "status": "valid"}],
+                "linkedin_url": args.get("linkedin_url"),
+            }
+        return {}
+
+    cfg = _make_settings(
+        tmp_path,
+        dry_run=False,
+        salesql_provider="mcp",
+        salesql_api_key="mcp-key",
+        salesql_request_delay_seconds=0.25,
+    )
+    assert isinstance(build_enrichment_client(cfg), SalesQLMCPClient)
+
+    repo = LeadRepository(cfg.db_path)
+    lead_miss, _ = repo.upsert_lead(
+        Lead(
+            company="MissingCo",
+            domain="missing.in",
+            founder_name="Nobody Here",
+            score=95,
+            status=LeadStatus.SELECTED,
+        )
+    )
+    lead_hit, _ = repo.upsert_lead(
+        Lead(
+            company="KalaAI",
+            domain="kalaai.in",
+            founder_name="Rohan Mehta",
+            score=90,
+            status=LeadStatus.SELECTED,
+        )
+    )
+    lead_capped, _ = repo.upsert_lead(
+        Lead(
+            company="CappedCo",
+            domain="capped.in",
+            founder_name="Priya Nair",
+            score=85,
+            status=LeadStatus.SELECTED,
+        )
+    )
+
+    pacing_sleeps: list[float] = []
+    client = SalesQLMCPClient(fake_mcp)
+    summary = enrich_leads(
+        repo,
+        [lead_miss, lead_hit, lead_capped],
+        run_date=date(2026, 12, 16),
+        client=client,
+        settings=cfg,
+        sleep_fn=pacing_sleeps.append,
+    )
+
+    # MissingCo stopped at 0-credit search_people (no enrich_person call, 0 credits spent)
+    # KalaAI resolved LinkedIn via search_people -> enrich_person (1 credit, live cap=1)
+    # CappedCo halted by synced live cap=1
+    assert summary.credits_spent == 1
+    assert [lead.company for lead in summary.no_email_leads] == ["MissingCo"]
+    assert [lead.company for lead in summary.enriched_leads] == ["KalaAI"]
+    assert pacing_sleeps == [0.25]
+    assert [name for name, _ in tool_calls] == [
+        "get_account_status",
+        "search_people",
+        "search_people",
+        "enrich_person",
+    ]
+    assert any("Monthly SalesQL credit cap (1)" in err for err in summary.errors)

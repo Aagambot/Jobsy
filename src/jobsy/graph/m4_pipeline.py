@@ -23,7 +23,7 @@ from jobsy.drafting.drafter import (
 )
 from jobsy.drafting.validator import validate_email_draft
 from jobsy.enrichment.salesql import EnrichmentClientProtocol, build_enrichment_client
-from jobsy.enrichment.service import enrich_leads
+from jobsy.enrichment.service import enrich_leads, fetch_live_account_status
 from jobsy.graph.budget import (
     compute_daily_budget,
     next_widen_params,
@@ -76,12 +76,19 @@ def build_m4_graph(
         known_keys = repo.get_dedupe_keys()
         used = repo.get_credits_used_this_month(state.run_date)
         credits_left = max(0, cfg.monthly_credit_limit - used)
+        errors: list[str] = []
+        status, status_err = fetch_live_account_status(active_enrichment)
+        if status_err:
+            errors.append(status_err)
+        elif status and status.credits_remaining is not None:
+            credits_left = min(credits_left, max(0, status.credits_remaining))
         backlog = repo.get_backlog_leads(min_score=good_threshold)
         return {
             "run_id": run_id,
             "known_dedupe_keys": known_keys,
             "credits_left": credits_left,
             "backlog": backlog,
+            "errors": errors,
         }
 
     def discover(state: M4GraphState) -> dict[str, Any]:
@@ -397,6 +404,8 @@ def run_m4_pipeline(
 ) -> M4GraphState:
     """Run the full Milestone 4 end-to-end outreach pipeline."""
     cfg = settings or get_settings()
+    if offline_fixture:
+        cfg = cfg.model_copy(update={"dry_run": True})
     repo = LeadRepository(cfg.db_path)
     target_date = run_date or date.today()
     run_id = f"m4-{target_date.isoformat()}-{uuid.uuid4().hex[:8]}"

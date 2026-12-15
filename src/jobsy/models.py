@@ -255,6 +255,16 @@ class EnrichmentResult(BaseModel):
     source: str = "salesql"
 
 
+class SalesQLAccountStatus(BaseModel):
+    """Live quota/rate-limit snapshot returned by SalesQL MCP get_account_status."""
+
+    plan: str = "free"
+    credits_remaining: int | None = None
+    daily_limit: int | None = None
+    daily_remaining: int | None = None
+    per_minute_limit: int | None = None
+
+
 class M3GraphState(M2GraphState):
     """LangGraph state schema for Milestone 3 (Budget + Selection + SalesQL Enrichment)."""
 

@@ -1,7 +1,9 @@
-"""Enrichment orchestration enforcing credit ledger caps, cooldowns, and 2-source gate."""
+"""Enrichment orchestration enforcing credit ledger caps, cooldowns, pacing, and 2-source gate."""
 
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
 
@@ -12,7 +14,7 @@ from jobsy.enrichment.salesql import (
     SalesQLError,
     SalesQLRateLimitError,
 )
-from jobsy.models import Lead, LeadStatus
+from jobsy.models import Lead, LeadStatus, SalesQLAccountStatus
 
 
 @dataclass
@@ -23,7 +25,21 @@ class EnrichmentBatchSummary:
     no_email_leads: list[Lead] = field(default_factory=list)
     held_unverified_leads: list[Lead] = field(default_factory=list)
     credits_spent: int = 0
+    account_status: SalesQLAccountStatus | None = None
     errors: list[str] = field(default_factory=list)
+
+
+def fetch_live_account_status(
+    client: EnrichmentClientProtocol,
+) -> tuple[SalesQLAccountStatus | None, str | None]:
+    """Query `get_account_status` if supported by client (costs 0 credits)."""
+    status_fn = getattr(client, "get_account_status", None)
+    if not callable(status_fn):
+        return None, None
+    try:
+        return status_fn(), None
+    except SalesQLError as exc:
+        return None, f"SalesQL get_account_status failed: {exc}"
 
 
 def enrich_leads(
@@ -33,10 +49,33 @@ def enrich_leads(
     run_date: date,
     client: EnrichmentClientProtocol,
     settings: Settings,
+    sleep_fn: Callable[[float], None] = time.sleep,
 ) -> EnrichmentBatchSummary:
-    """Enrich selected leads with pre-call credit reservation and 2-source founder gate."""
+    """Enrich leads with pre-call reservation, live quota sync, pacing, and 2-source gate."""
     summary = EnrichmentBatchSummary()
 
+    status, status_err = fetch_live_account_status(client)
+    summary.account_status = status
+    if status_err:
+        summary.errors.append(status_err)
+
+    used_month = repo.get_credits_used_this_month(run_date)
+    effective_monthly_limit = settings.monthly_credit_limit
+    if status and status.credits_remaining is not None:
+        effective_monthly_limit = min(
+            settings.monthly_credit_limit,
+            used_month + max(0, status.credits_remaining),
+        )
+
+    used_today = repo.get_daily_requests_used(run_date)
+    effective_daily_limit = settings.salesql_daily_limit
+    if status and status.daily_remaining is not None:
+        effective_daily_limit = min(
+            settings.salesql_daily_limit,
+            used_today + max(0, status.daily_remaining),
+        )
+
+    performed_lookup = False
     for lead in leads:
         saved, _ = repo.upsert_lead(lead)
         if saved.id is None:
@@ -55,23 +94,27 @@ def enrich_leads(
         ledger_id = repo.reserve_credit(
             saved.id,
             run_date,
-            monthly_limit=settings.monthly_credit_limit,
-            daily_limit=settings.salesql_daily_limit,
+            monthly_limit=effective_monthly_limit,
+            daily_limit=effective_daily_limit,
         )
         if ledger_id is None:
-            if repo.get_credits_used_this_month(run_date) >= settings.monthly_credit_limit:
+            if repo.get_credits_used_this_month(run_date) >= effective_monthly_limit:
                 summary.errors.append(
-                    f"Monthly SalesQL credit cap ({settings.monthly_credit_limit}) reached; "
+                    f"Monthly SalesQL credit cap ({effective_monthly_limit}) reached; "
                     f"halting enrichment before {saved.company}."
                 )
                 break
-            if repo.get_credits_used_on_date(run_date) >= settings.salesql_daily_limit:
+            if repo.get_daily_requests_used(run_date) >= effective_daily_limit:
                 summary.errors.append(
-                    f"Daily SalesQL limit ({settings.salesql_daily_limit}) reached; "
+                    f"Daily SalesQL limit ({effective_daily_limit}) reached; "
                     f"halting enrichment before {saved.company}."
                 )
                 break
             continue
+
+        if performed_lookup and settings.salesql_request_delay_seconds > 0:
+            sleep_fn(settings.salesql_request_delay_seconds)
+        performed_lookup = True
 
         try:
             result = client.lookup_email(saved)
@@ -84,7 +127,7 @@ def enrich_leads(
             summary.credits_spent += 1
             continue
 
-        summary.credits_spent += 1
+        summary.credits_spent += result.credits_consumed
         updated = repo.finalize_credit(
             ledger_id,
             saved.id,
@@ -92,6 +135,7 @@ def enrich_leads(
             founder_linkedin_url=result.founder_linkedin_url,
             run_date=run_date,
             cooldown_days=settings.no_email_cooldown_days,
+            credits_consumed=result.credits_consumed,
         )
         if updated.email:
             summary.enriched_leads.append(updated)

@@ -316,13 +316,13 @@ class LeadRepository:
             ).fetchone()
         return int(row["total"] if row else 0)
 
-    def get_credits_used_on_date(self, ref_date: date | None = None) -> int:
-        """Count SalesQL credits consumed on a specific date."""
+    def get_daily_requests_used(self, ref_date: date | None = None) -> int:
+        """Count total SalesQL calls attempted on a date (including 0-credit misses)."""
         target = (ref_date or date.today()).isoformat()
         with self._connect() as conn:
             row = conn.execute(
                 """
-                SELECT COALESCE(SUM(credits_used), 0) AS total
+                SELECT COUNT(*) AS total
                 FROM credit_ledger
                 WHERE date = ?
                 """,
@@ -382,7 +382,7 @@ class LeadRepository:
 
             day_row = conn.execute(
                 """
-                SELECT COALESCE(SUM(credits_used), 0) AS total
+                SELECT COUNT(*) AS total
                 FROM credit_ledger
                 WHERE date = ?
                 """,
@@ -409,14 +409,16 @@ class LeadRepository:
         founder_linkedin_url: str | None,
         run_date: date,
         cooldown_days: int = 30,
+        credits_consumed: int | None = None,
     ) -> Lead:
         """Persist enrichment result permanently on both credit_ledger and leads."""
         norm_li = normalize_linkedin_url(founder_linkedin_url)
         with self._connect() as conn:
             if email:
+                spent = 1 if credits_consumed is None else credits_consumed
                 conn.execute(
-                    "UPDATE credit_ledger SET result = 'found' WHERE id = ?",
-                    (ledger_id,),
+                    "UPDATE credit_ledger SET result = 'found', credits_used = ? WHERE id = ?",
+                    (spent, ledger_id),
                 )
                 conn.execute(
                     """
@@ -430,10 +432,11 @@ class LeadRepository:
                     (email.strip(), norm_li, lead_id),
                 )
             else:
+                spent = 0 if credits_consumed is None else credits_consumed
                 cooldown_until = (run_date + timedelta(days=cooldown_days)).isoformat()
                 conn.execute(
-                    "UPDATE credit_ledger SET result = 'not_found' WHERE id = ?",
-                    (ledger_id,),
+                    "UPDATE credit_ledger SET result = 'not_found', credits_used = ? WHERE id = ?",
+                    (spent, ledger_id),
                 )
                 conn.execute(
                     """

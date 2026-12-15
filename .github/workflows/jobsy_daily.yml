@@ -25,7 +25,7 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run || 'true' }}
           LLM_PROVIDER: gemini
           GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
-          SALESQL_PROVIDER: ${{ vars.SALESQL_PROVIDER || 'mock' }}
+          SALESQL_PROVIDER: ${{ vars.SALESQL_PROVIDER || 'mcp' }}
           SALESQL_API_KEY: ${{ secrets.SALESQL_API_KEY }}
           LANGCHAIN_TRACING_V2: "false"
         run: |
