@@ -148,6 +148,8 @@ class Lead(BaseModel):
     founder_name: str
     normalized_founder_name: str = ""
     founder_linkedin_url: str | None = None
+    email: str | None = None
+    no_email_until: date | None = None
     location: str = ""
     stage: str = FundingStage.UNKNOWN.value
     funding_date: date | None = None
@@ -241,3 +243,22 @@ class M2GraphState(BaseModel):
     persisted_count: int = 0
     skipped_duplicates: int = 0
     errors: Annotated[list[str], _append_errors] = Field(default_factory=list)
+
+
+class EnrichmentResult(BaseModel):
+    """Outcome of a single SalesQL lookup."""
+
+    found: bool
+    email: str | None = None
+    founder_linkedin_url: str | None = None
+    credits_consumed: int = 1
+    source: str = "salesql"
+
+
+class M3GraphState(M2GraphState):
+    """LangGraph state schema for Milestone 3 (Budget + Selection + SalesQL Enrichment)."""
+
+    enriched_leads: list[Lead] = Field(default_factory=list)
+    no_email_leads: list[Lead] = Field(default_factory=list)
+    held_unverified_leads: list[Lead] = Field(default_factory=list)
+    credits_spent_this_run: int = 0

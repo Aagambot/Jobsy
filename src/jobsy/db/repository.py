@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from contextlib import contextmanager
 import csv
 import json
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from jobsy.models import (
@@ -51,6 +49,19 @@ class LeadRepository:
         schema_sql = _SCHEMA_PATH.read_text(encoding="utf-8")
         with self._connect() as conn:
             conn.executescript(schema_sql)
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info(leads)").fetchall()}
+            if "email" not in cols:
+                conn.execute("ALTER TABLE leads ADD COLUMN email TEXT;")
+            if "no_email_until" not in cols:
+                conn.execute("ALTER TABLE leads ADD COLUMN no_email_until TEXT;")
+            cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(leads)").fetchall()
+            }
+            if "email" not in cols:
+                conn.execute("ALTER TABLE leads ADD COLUMN email TEXT;")
+            if "no_email_until" not in cols:
+                conn.execute("ALTER TABLE leads ADD COLUMN no_email_until TEXT;")
 
     @staticmethod
     def make_name_key(domain: str, founder_name: str) -> str:
@@ -297,6 +308,160 @@ class LeadRepository:
             ).fetchone()
         return int(row["total"] if row else 0)
 
+    def get_credits_used_on_date(self, ref_date: date | None = None) -> int:
+        """Count SalesQL credits consumed on a specific date."""
+        target = (ref_date or date.today()).isoformat()
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT COALESCE(SUM(credits_used), 0) AS total
+                FROM credit_ledger
+                WHERE date = ?
+                """,
+                (target,),
+            ).fetchone()
+        return int(row["total"] if row else 0)
+
+    def reserve_credit(
+        self,
+        lead_id: int,
+        run_date: date,
+        *,
+        monthly_limit: int = 50,
+        daily_limit: int = 15,
+    ) -> int | None:
+        """Atomically reserve 1 SalesQL credit in credit_ledger BEFORE calling the API.
+
+        Returns the ledger row ID if reserved, or None if blocked by cache, cooldown,
+        monthly cap, or daily cap.
+        """
+        date_str = run_date.isoformat()
+        month_prefix = run_date.strftime("%Y-%m")
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE;")
+            lead_row = conn.execute(
+                "SELECT id, email, status, no_email_until FROM leads WHERE id = ?",
+                (lead_id,),
+            ).fetchone()
+            if lead_row is None:
+                return None
+            if lead_row["email"]:
+                return None
+            if lead_row["no_email_until"] and lead_row["no_email_until"] >= date_str:
+                return None
+
+            prior_spend = conn.execute(
+                """
+                SELECT id FROM credit_ledger
+                WHERE lead_id = ? AND result IN ('reserved', 'found')
+                LIMIT 1
+                """,
+                (lead_id,),
+            ).fetchone()
+            if prior_spend is not None:
+                return None
+
+            month_row = conn.execute(
+                """
+                SELECT COALESCE(SUM(credits_used), 0) AS total
+                FROM credit_ledger
+                WHERE substr(date, 1, 7) = ?
+                """,
+                (month_prefix,),
+            ).fetchone()
+            if int(month_row["total"]) >= monthly_limit:
+                return None
+
+            day_row = conn.execute(
+                """
+                SELECT COALESCE(SUM(credits_used), 0) AS total
+                FROM credit_ledger
+                WHERE date = ?
+                """,
+                (date_str,),
+            ).fetchone()
+            if int(day_row["total"]) >= daily_limit:
+                return None
+
+            cursor = conn.execute(
+                """
+                INSERT INTO credit_ledger (date, lead_id, credits_used, result)
+                VALUES (?, ?, 1, 'reserved')
+                """,
+                (date_str, lead_id),
+            )
+            return int(cursor.lastrowid)
+
+    def finalize_credit(
+        self,
+        ledger_id: int,
+        lead_id: int,
+        *,
+        email: str | None,
+        founder_linkedin_url: str | None,
+        run_date: date,
+        cooldown_days: int = 30,
+    ) -> Lead:
+        """Persist enrichment result permanently on both credit_ledger and leads."""
+        norm_li = normalize_linkedin_url(founder_linkedin_url)
+        with self._connect() as conn:
+            if email:
+                conn.execute(
+                    "UPDATE credit_ledger SET result = 'found' WHERE id = ?",
+                    (ledger_id,),
+                )
+                conn.execute(
+                    """
+                    UPDATE leads
+                    SET email = ?,
+                        founder_linkedin_url = COALESCE(founder_linkedin_url, ?),
+                        no_email_until = NULL,
+                        updated_at = datetime('now')
+                    WHERE id = ?
+                    """,
+                    (email.strip(), norm_li, lead_id),
+                )
+            else:
+                cooldown_until = (run_date + timedelta(days=cooldown_days)).isoformat()
+                conn.execute(
+                    "UPDATE credit_ledger SET result = 'not_found' WHERE id = ?",
+                    (ledger_id,),
+                )
+                conn.execute(
+                    """
+                    UPDATE leads
+                    SET status = ?,
+                        no_email_until = ?,
+                        founder_linkedin_url = COALESCE(founder_linkedin_url, ?),
+                        updated_at = datetime('now')
+                    WHERE id = ?
+                    """,
+                    (LeadStatus.NO_EMAIL.value, cooldown_until, norm_li, lead_id),
+                )
+            row = conn.execute("SELECT * FROM leads WHERE id = ?", (lead_id,)).fetchone()
+        return self._row_to_lead(row)
+
+    def get_selected_leads_for_enrichment(
+        self,
+        run_date: date | None = None,
+        limit: int = 100,
+    ) -> list[Lead]:
+        """Return selected leads needing enrichment and not in no_email cooldown."""
+        date_str = (run_date or date.today()).isoformat()
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM leads
+                WHERE status = ?
+                  AND (email IS NULL OR email = '')
+                  AND (no_email_until IS NULL OR no_email_until < ?)
+                ORDER BY score DESC, funding_date DESC, id ASC
+                LIMIT ?
+                """,
+                (LeadStatus.SELECTED.value, date_str, limit),
+            ).fetchall()
+        return [self._row_to_lead(row) for row in rows]
+
     def record_run_log(
         self,
         run_id: str,
@@ -342,6 +507,8 @@ class LeadRepository:
             "domain",
             "founder_name",
             "founder_linkedin_url",
+            "email",
+            "no_email_until",
             "location",
             "stage",
             "funding_date",
@@ -362,6 +529,10 @@ class LeadRepository:
                         "domain": lead.domain,
                         "founder_name": lead.founder_name,
                         "founder_linkedin_url": lead.founder_linkedin_url or "",
+                        "email": lead.email or "",
+                        "no_email_until": (
+                            lead.no_email_until.isoformat() if lead.no_email_until else ""
+                        ),
                         "location": lead.location,
                         "stage": lead.stage,
                         "funding_date": lead.funding_date.isoformat() if lead.funding_date else "",
@@ -387,6 +558,10 @@ class LeadRepository:
             founder_name=row["founder_name"],
             normalized_founder_name=row["normalized_founder_name"],
             founder_linkedin_url=row["founder_linkedin_url"],
+            email=row["email"],
+            no_email_until=(
+                date.fromisoformat(row["no_email_until"]) if row["no_email_until"] else None
+            ),
             location=row["location"],
             stage=row["stage"],
             funding_date=funding_dt,

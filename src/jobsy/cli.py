@@ -12,8 +12,11 @@ from rich.table import Table
 
 from jobsy.config import get_settings
 from jobsy.db.repository import LeadRepository
+from jobsy.enrichment.salesql import build_enrichment_client
+from jobsy.enrichment.service import enrich_leads
 from jobsy.graph.m1_pipeline import run_m1_pipeline
 from jobsy.graph.m2_pipeline import run_m2_pipeline
+from jobsy.graph.m3_pipeline import run_m3_pipeline
 
 app = typer.Typer(help="Jobsy — Automated Startup Outreach Pipeline (LangGraph)")
 console = Console()
@@ -93,7 +96,21 @@ def run(
         bool,
         typer.Option(
             "--offline-fixture",
-            help="Run M2 using local RSS fixture & deterministic extractor",
+            help="Run using local RSS fixture & deterministic extractor",
+        ),
+    ] = False,
+    with_enrich: Annotated[
+        bool,
+        typer.Option(
+            "--enrich/--no-enrich",
+            help="Run SalesQL enrichment (M3) after selection",
+        ),
+    ] = True,
+    skip_founder_gate: Annotated[
+        bool,
+        typer.Option(
+            "--skip-founder-gate",
+            help="Allow single-source founders into enrichment (overrides 2-source gate)",
         ),
     ] = False,
     fixture_path: Annotated[
@@ -105,38 +122,100 @@ def run(
         typer.Option(help="Optional CSV export path after persistence"),
     ] = None,
 ) -> None:
-    """Run Milestone 2 adaptive discovery, budget calculation, and backlog selection."""
+    """Run Milestone 3 (or M2 with --no-enrich) outreach selection & enrichment."""
     settings = get_settings()
+    if skip_founder_gate:
+        settings = settings.model_copy(update={"require_two_source_founder": False})
     parsed_date = date.fromisoformat(run_date_str) if run_date_str else None
-    final_state = run_m2_pipeline(
-        scope=scope,
-        lookback_days=lookback_days,
-        offline_fixture=offline_fixture,
-        fixture_path=fixture_path,
-        run_date=parsed_date,
-        settings=settings,
-    )
 
-    budget_total = final_state.budget.total_budget if final_state.budget else 0
-    console.print(
-        f"[bold green]Run {final_state.run_id} complete[/bold green] | "
-        f"scope={final_state.scope} | "
-        f"widen_count={final_state.widen_count} | "
-        f"budget={budget_total} | "
-        f"selected={len(final_state.selected)} | "
-        f"backlog={len(final_state.remaining_backlog)} | "
-        f"skipped={len(final_state.skipped_leads)}"
-    )
+    if with_enrich:
+        final_state = run_m3_pipeline(
+            scope=scope,
+            lookback_days=lookback_days,
+            offline_fixture=offline_fixture,
+            fixture_path=fixture_path,
+            run_date=parsed_date,
+            settings=settings,
+        )
+        budget_total = final_state.budget.total_budget if final_state.budget else 0
+        console.print(
+            f"[bold green]Run {final_state.run_id} complete[/bold green] | "
+            f"scope={final_state.scope} | widen={final_state.widen_count} | "
+            f"budget={budget_total} | selected={len(final_state.selected)} | "
+            f"enriched={len(final_state.enriched_leads)} | "
+            f"no_email={len(final_state.no_email_leads)} | "
+            f"held_unverified={len(final_state.held_unverified_leads)} | "
+            f"credits_spent={final_state.credits_spent_this_run} | "
+            f"credits_left={final_state.credits_left}"
+        )
+        errors = final_state.errors
+    else:
+        m2_state = run_m2_pipeline(
+            scope=scope,
+            lookback_days=lookback_days,
+            offline_fixture=offline_fixture,
+            fixture_path=fixture_path,
+            run_date=parsed_date,
+            settings=settings,
+        )
+        budget_total = m2_state.budget.total_budget if m2_state.budget else 0
+        console.print(
+            f"[bold green]Run {m2_state.run_id} complete[/bold green] | "
+            f"scope={m2_state.scope} | widen={m2_state.widen_count} | "
+            f"budget={budget_total} | selected={len(m2_state.selected)} | "
+            f"backlog={len(m2_state.remaining_backlog)}"
+        )
+        errors = m2_state.errors
 
-    if final_state.errors:
+    if errors:
         console.print("[yellow]Warnings/Errors:[/yellow]")
-        for err in final_state.errors:
+        for err in errors:
             console.print(f"  - {err}")
 
     if export_csv is not None:
         repo = LeadRepository(settings.db_path)
         count = repo.export_leads_csv(export_csv)
         console.print(f"Exported {count} leads to {export_csv}")
+
+
+@app.command()
+def enrich(
+    run_date_str: Annotated[
+        str | None,
+        typer.Option("--run-date", help="Override run date (YYYY-MM-DD)"),
+    ] = None,
+    skip_founder_gate: Annotated[
+        bool,
+        typer.Option(
+            "--skip-founder-gate",
+            help="Allow single-source founders into enrichment",
+        ),
+    ] = False,
+) -> None:
+    """Enrich currently selected leads in SQLite via configured SalesQL client."""
+    settings = get_settings()
+    if skip_founder_gate:
+        settings = settings.model_copy(update={"require_two_source_founder": False})
+    target_date = date.fromisoformat(run_date_str) if run_date_str else date.today()
+    repo = LeadRepository(settings.db_path)
+    pending = repo.get_selected_leads_for_enrichment(target_date)
+    client = build_enrichment_client(settings)
+    summary = enrich_leads(
+        repo,
+        pending,
+        run_date=target_date,
+        client=client,
+        settings=settings,
+    )
+    console.print(
+        f"[bold green]Enrichment complete[/bold green] | "
+        f"enriched={len(summary.enriched_leads)} | "
+        f"no_email={len(summary.no_email_leads)} | "
+        f"held_unverified={len(summary.held_unverified_leads)} | "
+        f"credits_spent={summary.credits_spent}"
+    )
+    for err in summary.errors:
+        console.print(f"  - [yellow]{err}[/yellow]")
 
 
 @app.command()

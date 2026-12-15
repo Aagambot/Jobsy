@@ -7,6 +7,8 @@ CREATE TABLE IF NOT EXISTS leads (
     founder_name TEXT NOT NULL,
     normalized_founder_name TEXT NOT NULL,
     founder_linkedin_url TEXT,
+    email TEXT,
+    no_email_until TEXT,
     location TEXT NOT NULL DEFAULT '',
     stage TEXT NOT NULL DEFAULT 'unknown',
     funding_date TEXT,

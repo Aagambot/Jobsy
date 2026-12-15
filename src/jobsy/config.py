@@ -52,6 +52,12 @@ class Settings(BaseSettings):
     reserve_credits: int = Field(default=10)
     reserve_min_score: int = Field(default=90)
 
+    salesql_provider: str = Field(default="mock")
+    salesql_api_key: str = Field(default="")
+    salesql_base_url: str = Field(default="https://api-public.salesql.com/v1")
+    salesql_daily_limit: int = Field(default=15)
+    no_email_cooldown_days: int = Field(default=30)
+
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
