@@ -15,7 +15,7 @@ from bs4 import BeautifulSoup
 from jobsy.models import RawArticle
 
 DEFAULT_RSS_FEEDS: dict[str, str] = {
-    "Entrackr": "https://entrackr.com/feed/",
+    "Entrackr": "https://entrackr.com/rss",
     "Inc42": "https://inc42.com/feed/",
     "YourStory": "https://yourstory.com/feed",
 }

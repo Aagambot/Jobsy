@@ -73,3 +73,8 @@ CREATE TABLE IF NOT EXISTS run_logs (
     errors_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+CREATE TABLE IF NOT EXISTS processed_articles (
+    url TEXT PRIMARY KEY,
+    processed_at TEXT NOT NULL DEFAULT (datetime('now'))
+);

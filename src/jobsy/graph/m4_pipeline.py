@@ -12,8 +12,7 @@ from langgraph.graph import END, START, StateGraph
 
 from jobsy.config import Settings, get_settings, load_scoring_config
 from jobsy.db.repository import LeadRepository
-from jobsy.discovery.extractor import StartupExtractorProtocol, extracted_to_leads
-from jobsy.discovery.search import corroborate_founder_sources
+from jobsy.discovery.extractor import StartupExtractorProtocol
 from jobsy.drafting.drafter import (
     LLMPersonalizationGenerator,
     OfflinePersonalizationGenerator,
@@ -31,9 +30,9 @@ from jobsy.graph.budget import (
 )
 from jobsy.graph.common import (
     ArticleFetcher,
-    default_article_fetcher,
+    ProgressCallback,
+    discover_and_extract,
     make_fixture_fetcher,
-    resolve_extractor,
 )
 from jobsy.integrations.gmail import GmailClientProtocol, build_gmail_client
 from jobsy.integrations.sheets import SheetsSyncProtocol, build_sheets_sync
@@ -55,6 +54,7 @@ def build_m4_graph(
     scoring_config: dict[str, Any] | None = None,
     settings: Settings | None = None,
     checkpointer: Any = None,
+    progress_fn: ProgressCallback | None = None,
 ) -> Any:
     """Construct and compile the full Milestone 4 outreach LangGraph."""
     cfg = settings or get_settings()
@@ -83,44 +83,38 @@ def build_m4_graph(
         elif status and status.credits_remaining is not None:
             credits_left = min(credits_left, max(0, status.credits_remaining))
         backlog = repo.get_backlog_leads(min_score=good_threshold)
+        seen_urls = set() if state.offline_fixture else repo.get_processed_article_urls()
+        if progress_fn:
+            progress_fn(
+                f"[load_context] credits_left={credits_left} | "
+                f"backlog={len(backlog)} | cached_urls={len(seen_urls)}"
+            )
         return {
             "run_id": run_id,
             "known_dedupe_keys": known_keys,
+            "seen_article_urls": seen_urls,
             "credits_left": credits_left,
             "backlog": backlog,
             "errors": errors,
         }
 
     def discover(state: M4GraphState) -> dict[str, Any]:
-        errors: list[str] = []
-        if article_fetcher is not None:
-            raw_articles, fetch_errors = article_fetcher(state.scope, state.lookback_days)
-        else:
-            raw_articles, fetch_errors = default_article_fetcher(
-                state.scope,
-                state.lookback_days,
-                tavily_api_key=cfg.tavily_api_key,
-            )
-        errors.extend(fetch_errors)
-
-        active_extractor = resolve_extractor(
-            cfg,
-            offline=state.offline_fixture,
-            override=extractor,
+        raw_articles, corroborated, updated_seen, errors = discover_and_extract(
+            repo=repo,
+            cfg=cfg,
+            scope=state.scope,
+            lookback_days=state.lookback_days,
+            widen_count=state.widen_count,
+            offline_fixture=state.offline_fixture,
+            seen_article_urls=state.seen_article_urls,
+            extractor_override=extractor,
+            article_fetcher=article_fetcher,
+            progress_fn=progress_fn,
         )
-        extracted_leads: list[Lead] = []
-        for article in raw_articles:
-            try:
-                extracted = active_extractor.extract(article)
-                if extracted is not None:
-                    extracted_leads.extend(extracted_to_leads(extracted))
-            except Exception as exc:  # noqa: BLE001
-                errors.append(f"Extraction failed for {article.url}: {exc}")
-
-        corroborated = corroborate_founder_sources(extracted_leads, raw_articles)
         return {
             "raw_articles": raw_articles,
             "extracted_leads": corroborated,
+            "seen_article_urls": updated_seen,
             "errors": errors,
         }
 
@@ -232,6 +226,8 @@ def build_m4_graph(
         }
 
     def enrich(state: M4GraphState) -> dict[str, Any]:
+        if progress_fn:
+            progress_fn(f"[enrich] enriching {len(state.selected)} selected lead(s)...")
         batch = enrich_leads(
             repo,
             state.selected,
@@ -252,6 +248,8 @@ def build_m4_graph(
     def draft(state: M4GraphState) -> dict[str, Any]:
         generator = _resolve_draft_generator(state.offline_fixture)
         ready_leads = repo.get_leads_ready_for_drafting()
+        if progress_fn:
+            progress_fn(f"[draft] drafting {len(ready_leads)} email(s)...")
         valid_drafts: list[EmailDraft] = []
         rejected: list[str] = []
         errors: list[str] = []
@@ -295,6 +293,8 @@ def build_m4_graph(
         }
 
     def gmail_draft(state: M4GraphState) -> dict[str, Any]:
+        if progress_fn and state.drafted_emails:
+            progress_fn(f"[gmail_draft] creating {len(state.drafted_emails)} Gmail draft(s)...")
         saved_drafts: list[EmailDraft] = []
         gmail_ids: list[str] = []
         errors: list[str] = []
@@ -401,6 +401,7 @@ def run_m4_pipeline(
     gmail_client: GmailClientProtocol | None = None,
     sheets_sync: SheetsSyncProtocol | None = None,
     fetch_site_context: bool = True,
+    progress_fn: ProgressCallback | None = None,
 ) -> M4GraphState:
     """Run the full Milestone 4 end-to-end outreach pipeline."""
     cfg = settings or get_settings()
@@ -430,6 +431,7 @@ def run_m4_pipeline(
             fetch_site_context=fetch_site_context,
             settings=cfg,
             checkpointer=saver,
+            progress_fn=progress_fn,
         )
         initial_state = M4GraphState(
             run_id=run_id,

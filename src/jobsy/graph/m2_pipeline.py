@@ -12,8 +12,7 @@ from langgraph.graph import END, START, StateGraph
 
 from jobsy.config import Settings, get_settings, load_scoring_config
 from jobsy.db.repository import LeadRepository
-from jobsy.discovery.extractor import StartupExtractorProtocol, extracted_to_leads
-from jobsy.discovery.search import corroborate_founder_sources
+from jobsy.discovery.extractor import StartupExtractorProtocol
 from jobsy.graph.budget import (
     compute_daily_budget,
     next_widen_params,
@@ -21,9 +20,9 @@ from jobsy.graph.budget import (
 )
 from jobsy.graph.common import (
     ArticleFetcher,
-    default_article_fetcher,
+    ProgressCallback,
+    discover_and_extract,
     make_fixture_fetcher,
-    resolve_extractor,
 )
 from jobsy.models import Lead, M2GraphState
 from jobsy.scoring.scorer import score_lead
@@ -37,6 +36,7 @@ def build_m2_graph(
     scoring_config: dict[str, Any] | None = None,
     settings: Settings | None = None,
     checkpointer: Any = None,
+    progress_fn: ProgressCallback | None = None,
 ) -> Any:
     """Construct and compile the Milestone 2 adaptive LangGraph workflow."""
     cfg = settings or get_settings()
@@ -49,43 +49,32 @@ def build_m2_graph(
         used = repo.get_credits_used_this_month(state.run_date)
         credits_left = max(0, cfg.monthly_credit_limit - used)
         backlog = repo.get_backlog_leads(min_score=good_threshold)
+        seen_urls = set() if state.offline_fixture else repo.get_processed_article_urls()
         return {
             "run_id": run_id,
             "known_dedupe_keys": known_keys,
+            "seen_article_urls": seen_urls,
             "credits_left": credits_left,
             "backlog": backlog,
         }
 
     def discover(state: M2GraphState) -> dict[str, Any]:
-        errors: list[str] = []
-        if article_fetcher is not None:
-            raw_articles, fetch_errors = article_fetcher(state.scope, state.lookback_days)
-        else:
-            raw_articles, fetch_errors = default_article_fetcher(
-                state.scope,
-                state.lookback_days,
-                tavily_api_key=cfg.tavily_api_key,
-            )
-        errors.extend(fetch_errors)
-
-        active_extractor = resolve_extractor(
-            cfg,
-            offline=state.offline_fixture,
-            override=extractor,
+        raw_articles, corroborated, updated_seen, errors = discover_and_extract(
+            repo=repo,
+            cfg=cfg,
+            scope=state.scope,
+            lookback_days=state.lookback_days,
+            widen_count=state.widen_count,
+            offline_fixture=state.offline_fixture,
+            seen_article_urls=state.seen_article_urls,
+            extractor_override=extractor,
+            article_fetcher=article_fetcher,
+            progress_fn=progress_fn,
         )
-        extracted_leads: list[Lead] = []
-        for article in raw_articles:
-            try:
-                extracted = active_extractor.extract(article)
-                if extracted is not None:
-                    extracted_leads.extend(extracted_to_leads(extracted))
-            except Exception as exc:  # noqa: BLE001
-                errors.append(f"Extraction failed for {article.url}: {exc}")
-
-        corroborated = corroborate_founder_sources(extracted_leads, raw_articles)
         return {
             "raw_articles": raw_articles,
             "extracted_leads": corroborated,
+            "seen_article_urls": updated_seen,
             "errors": errors,
         }
 
@@ -238,6 +227,7 @@ def run_m2_pipeline(
     settings: Settings | None = None,
     extractor: StartupExtractorProtocol | None = None,
     article_fetcher: ArticleFetcher | None = None,
+    progress_fn: ProgressCallback | None = None,
 ) -> M2GraphState:
     """Run the Milestone 2 adaptive discovery + budget + selection workflow."""
     cfg = settings or get_settings()
@@ -260,6 +250,7 @@ def run_m2_pipeline(
             article_fetcher=resolved_fetcher,
             settings=cfg,
             checkpointer=saver,
+            progress_fn=progress_fn,
         )
         initial_state = M2GraphState(
             run_id=run_id,

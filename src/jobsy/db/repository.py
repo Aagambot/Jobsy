@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import json
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -682,6 +682,23 @@ class LeadRepository:
             conn.execute(
                 "UPDATE leads SET status = ?, updated_at = datetime('now') WHERE id = ?",
                 (LeadStatus.CLOSED.value, lead_id),
+            )
+
+    def get_processed_article_urls(self) -> set[str]:
+        """Return canonical article URLs already processed by live extraction."""
+        with self._connect() as conn:
+            rows = conn.execute("SELECT url FROM processed_articles").fetchall()
+        return {str(row["url"]).strip().rstrip("/") for row in rows}
+
+    def mark_articles_processed(self, urls: Iterable[str]) -> None:
+        """Persist processed article URLs so future runs skip redundant LLM calls."""
+        cleaned = [(u.strip().rstrip("/"),) for u in urls if u.strip()]
+        if not cleaned:
+            return
+        with self._connect() as conn:
+            conn.executemany(
+                "INSERT OR IGNORE INTO processed_articles (url) VALUES (?)",
+                cleaned,
             )
 
     def record_run_log(

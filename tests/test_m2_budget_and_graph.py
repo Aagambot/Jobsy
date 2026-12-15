@@ -184,3 +184,67 @@ def test_m2_zero_send_when_no_good_leads_and_persistent_backlog(tmp_path: Path) 
     )
     assert len(day2.selected) == 1
     assert len(repo.get_backlog_leads()) == 1
+
+
+def test_widen_and_live_runs_skip_already_extracted_article_urls(tmp_path: Path) -> None:
+    cfg = Settings(
+        db_path=tmp_path / "jobsy.db",
+        checkpoint_db_path=tmp_path / "checkpoints.db",
+        config_dir=Path(__file__).resolve().parents[1] / "config",
+    )
+    extracted_urls: list[str] = []
+
+    class _CountingExtractor:
+        def extract(self, article: RawArticle) -> None:
+            extracted_urls.append(article.url)
+            return None
+
+    shared_article = RawArticle(
+        title="Same Startup News",
+        url="https://inc42.com/same-article",
+        source_name="Inc42",
+        published_at=datetime(2026, 12, 10, tzinfo=UTC),
+        content="No funding details.",
+    )
+    india_article = RawArticle(
+        title="India News",
+        url="https://yourstory.com/india-article",
+        source_name="YourStory",
+        published_at=datetime(2026, 12, 11, tzinfo=UTC),
+        content="No funding details.",
+    )
+
+    def fetcher(scope: str, _days: int) -> tuple[list[RawArticle], list[str]]:
+        if scope == "india":
+            return [shared_article, india_article], []
+        return [shared_article], []
+
+    progress_msgs: list[str] = []
+    run1 = run_m2_pipeline(
+        scope="mumbai",
+        offline_fixture=False,
+        run_date=date(2026, 12, 16),
+        settings=cfg,
+        extractor=_CountingExtractor(),  # type: ignore[arg-type]
+        article_fetcher=fetcher,
+        progress_fn=progress_msgs.append,
+    )
+    assert run1.widen_count == 2
+    # shared_article extracted only ONCE despite 3 widen passes; india_article extracted ONCE
+    assert sorted(extracted_urls) == [
+        "https://inc42.com/same-article",
+        "https://yourstory.com/india-article",
+    ]
+    assert any("[discover]" in msg for msg in progress_msgs)
+
+    # Next live run must skip both cached URLs without calling extractor at all
+    extracted_urls.clear()
+    run_m2_pipeline(
+        scope="mumbai",
+        offline_fixture=False,
+        run_date=date(2026, 12, 17),
+        settings=cfg,
+        extractor=_CountingExtractor(),  # type: ignore[arg-type]
+        article_fetcher=fetcher,
+    )
+    assert extracted_urls == []

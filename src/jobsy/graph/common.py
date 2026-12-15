@@ -3,20 +3,29 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from jobsy.config import Settings
+from jobsy.db.repository import LeadRepository
 from jobsy.discovery.extractor import (
     FixtureStartupExtractor,
     LLMStartupExtractor,
     StartupExtractorProtocol,
+    extracted_to_leads,
 )
 from jobsy.discovery.rss import fetch_rss_feeds, parse_rss_xml
-from jobsy.discovery.search import discover_via_search
+from jobsy.discovery.search import corroborate_founder_sources, discover_via_search
 from jobsy.llm.factory import build_chat_model
-from jobsy.models import RawArticle
+from jobsy.models import Lead, RawArticle
 
 ArticleFetcher = Callable[[str, int], tuple[list[RawArticle], list[str]]]
+ProgressCallback = Callable[[str], None]
+
+
+def canonical_article_url(url: str) -> str:
+    """Normalize an article URL for pre-LLM deduplication."""
+    return url.strip().rstrip("/")
 
 
 def default_article_fetcher(
@@ -35,7 +44,7 @@ def default_article_fetcher(
     seen_urls: set[str] = set()
     merged: list[RawArticle] = []
     for item in [*rss_articles, *search_articles]:
-        key = item.url.strip().rstrip("/")
+        key = canonical_article_url(item.url)
         if key not in seen_urls:
             seen_urls.add(key)
             merged.append(item)
@@ -72,3 +81,117 @@ def resolve_extractor(
     if offline:
         return FixtureStartupExtractor()
     return LLMStartupExtractor(build_chat_model(cfg))
+
+
+def extract_articles_parallel(
+    articles: list[RawArticle],
+    extractor: StartupExtractorProtocol,
+    *,
+    max_workers: int = 8,
+    progress_fn: ProgressCallback | None = None,
+) -> tuple[list[Lead], list[str]]:
+    """Extract leads concurrently across articles while preserving article order."""
+    if not articles:
+        return [], []
+
+    total = len(articles)
+    workers = min(max(1, max_workers), total)
+    results_by_idx: dict[int, list[Lead]] = {}
+    errors: list[str] = []
+
+    if workers == 1:
+        for idx, article in enumerate(articles):
+            try:
+                extracted = extractor.extract(article)
+                if extracted is not None:
+                    results_by_idx[idx] = extracted_to_leads(extracted)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"Extraction failed for {article.url}: {exc}")
+            if progress_fn and ((idx + 1) % 5 == 0 or idx + 1 == total):
+                progress_fn(f"  [discover] extracted {idx + 1}/{total} articles...")
+    else:
+        completed = 0
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            future_map = {
+                pool.submit(extractor.extract, article): (idx, article)
+                for idx, article in enumerate(articles)
+            }
+            for future in as_completed(future_map):
+                idx, article = future_map[future]
+                completed += 1
+                try:
+                    extracted = future.result()
+                    if extracted is not None:
+                        results_by_idx[idx] = extracted_to_leads(extracted)
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(f"Extraction failed for {article.url}: {exc}")
+                if progress_fn and (completed % 5 == 0 or completed == total):
+                    progress_fn(f"  [discover] extracted {completed}/{total} articles...")
+
+    leads: list[Lead] = []
+    for idx in range(total):
+        leads.extend(results_by_idx.get(idx, []))
+    return leads, errors
+
+
+def discover_and_extract(
+    *,
+    repo: LeadRepository,
+    cfg: Settings,
+    scope: str,
+    lookback_days: int,
+    widen_count: int,
+    offline_fixture: bool,
+    seen_article_urls: set[str],
+    extractor_override: StartupExtractorProtocol | None = None,
+    article_fetcher: ArticleFetcher | None = None,
+    progress_fn: ProgressCallback | None = None,
+) -> tuple[list[RawArticle], list[Lead], set[str], list[str]]:
+    """Fetch unseen articles, run parallel extraction, and update processed-URL cache."""
+    if article_fetcher is not None:
+        raw_articles, fetch_errors = article_fetcher(scope, lookback_days)
+    elif widen_count == 0:
+        raw_articles, fetch_errors = default_article_fetcher(
+            scope,
+            lookback_days,
+            tavily_api_key=cfg.tavily_api_key,
+        )
+    else:
+        raw_articles, fetch_errors = discover_via_search(
+            scope,
+            tavily_api_key=cfg.tavily_api_key,
+            lookback_days=lookback_days,
+        )
+
+    unseen_articles = [
+        article
+        for article in raw_articles
+        if canonical_article_url(article.url) not in seen_article_urls
+    ]
+    if progress_fn:
+        progress_fn(
+            f"[discover] scope={scope} lookback={lookback_days}d | "
+            f"fetched={len(raw_articles)} unseen={len(unseen_articles)}"
+        )
+
+    active_extractor = resolve_extractor(
+        cfg,
+        offline=offline_fixture,
+        override=extractor_override,
+    )
+    extracted_leads, extract_errors = extract_articles_parallel(
+        unseen_articles,
+        active_extractor,
+        progress_fn=progress_fn,
+    )
+    corroborated = corroborate_founder_sources(extracted_leads, raw_articles)
+
+    updated_seen = set(seen_article_urls) | {
+        canonical_article_url(article.url) for article in raw_articles
+    }
+    if not offline_fixture and unseen_articles:
+        repo.mark_articles_processed(
+            canonical_article_url(article.url) for article in unseen_articles
+        )
+
+    return raw_articles, corroborated, updated_seen, [*fetch_errors, *extract_errors]

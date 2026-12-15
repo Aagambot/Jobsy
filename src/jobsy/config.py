@@ -57,9 +57,7 @@ class Settings(BaseSettings):
     salesql_base_url: str = Field(default="https://api-public.salesql.com/v1")
     salesql_mcp_url: str = Field(default="https://mcp.salesql.com/mcp")
     salesql_token_path: Path = Field(default_factory=lambda: Path("credentials/salesql_token.json"))
-    salesql_token_path: Path = Field(
-        default_factory=lambda: Path("credentials/salesql_token.json")
-    )
+    salesql_token_path: Path = Field(default_factory=lambda: Path("credentials/salesql_token.json"))
     salesql_daily_limit: int = Field(default=10)
     salesql_request_delay_seconds: float = Field(default=1.5)
     no_email_cooldown_days: int = Field(default=30)

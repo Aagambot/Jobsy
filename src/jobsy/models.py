@@ -232,6 +232,7 @@ class M2GraphState(BaseModel):
     credits_left: int = 50
     budget: BudgetAllocation | None = None
     known_dedupe_keys: set[str] = Field(default_factory=set)
+    seen_article_urls: set[str] = Field(default_factory=set)
     backlog: list[Lead] = Field(default_factory=list)
     raw_articles: list[RawArticle] = Field(default_factory=list)
     extracted_leads: list[Lead] = Field(default_factory=list)

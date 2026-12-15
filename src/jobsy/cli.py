@@ -152,6 +152,7 @@ def run(
         settings = settings.model_copy(update={"require_two_source_founder": False})
     parsed_date = date.fromisoformat(run_date_str) if run_date_str else None
 
+    progress_cb = lambda msg: console.print(msg, markup=False)  # noqa: E731
     if with_enrich and with_draft:
         m4_state = run_m4_pipeline(
             scope=scope,
@@ -160,6 +161,7 @@ def run(
             fixture_path=fixture_path,
             run_date=parsed_date,
             settings=settings,
+            progress_fn=progress_cb,
         )
         budget_total = m4_state.budget.total_budget if m4_state.budget else 0
         console.print(
@@ -181,6 +183,7 @@ def run(
             fixture_path=fixture_path,
             run_date=parsed_date,
             settings=settings,
+            progress_fn=progress_cb,
         )
         budget_total = final_state.budget.total_budget if final_state.budget else 0
         console.print(
@@ -202,6 +205,7 @@ def run(
             fixture_path=fixture_path,
             run_date=parsed_date,
             settings=settings,
+            progress_fn=progress_cb,
         )
         budget_total = m2_state.budget.total_budget if m2_state.budget else 0
         console.print(
