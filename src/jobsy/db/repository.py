@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 import csv
 import json
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
 
@@ -29,11 +33,19 @@ class LeadRepository:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON;")
-        return conn
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def _init_schema(self) -> None:
         schema_sql = _SCHEMA_PATH.read_text(encoding="utf-8")
@@ -199,6 +211,48 @@ class LeadRepository:
                 (cursor.lastrowid,),
             ).fetchone()
             return self._row_to_lead(row), True
+
+    def get_backlog_leads(self, min_score: int = 70, limit: int = 500) -> list[Lead]:
+        """Return queued good leads from previous runs, sorted by score & recency."""
+        return self.list_leads(
+            min_score=min_score,
+            status=LeadStatus.QUEUED,
+            limit=limit,
+        )
+
+    def save_selection_results(
+        self,
+        *,
+        selected: list[Lead],
+        backlog: list[Lead],
+        skipped: list[Lead],
+    ) -> int:
+        """Persist M2 selection, remaining backlog, and skipped leads with updated statuses."""
+        created_count = 0
+        status_updates: list[tuple[str, int]] = []
+        for lead, target_status in [
+            *[(item, LeadStatus.SELECTED) for item in selected],
+            *[(item, LeadStatus.QUEUED) for item in backlog],
+            *[(item, LeadStatus.SKIPPED) for item in skipped],
+        ]:
+            saved, created = self.upsert_lead(lead.model_copy(update={"status": target_status}))
+            if created:
+                created_count += 1
+            if saved.id is not None and saved.status != target_status:
+                status_updates.append((target_status.value, saved.id))
+
+        if status_updates:
+            with self._connect() as conn:
+                conn.executemany(
+                    """
+                    UPDATE leads
+                    SET status = ?, updated_at = datetime('now')
+                    WHERE id = ?
+                      AND status IN ('new', 'queued', 'selected', 'skipped')
+                    """,
+                    status_updates,
+                )
+        return created_count
 
     def list_leads(
         self,

@@ -46,6 +46,12 @@ class Settings(BaseSettings):
     require_two_source_founder: bool = Field(default=True)
     dry_run: bool = Field(default=True)
 
+    daily_cap: int = Field(default=15)
+    monthly_credit_limit: int = Field(default=50)
+    reserve_day: int = Field(default=20)
+    reserve_credits: int = Field(default=10)
+    reserve_min_score: int = Field(default=90)
+
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -13,41 +12,16 @@ from langgraph.graph import END, START, StateGraph
 
 from jobsy.config import Settings, get_settings, load_scoring_config
 from jobsy.db.repository import LeadRepository
-from jobsy.discovery.extractor import (
-    FixtureStartupExtractor,
-    LLMStartupExtractor,
-    StartupExtractorProtocol,
-    extracted_to_leads,
+from jobsy.discovery.extractor import StartupExtractorProtocol, extracted_to_leads
+from jobsy.discovery.search import corroborate_founder_sources
+from jobsy.graph.common import (
+    ArticleFetcher,
+    default_article_fetcher,
+    make_fixture_fetcher,
+    resolve_extractor,
 )
-from jobsy.discovery.rss import fetch_rss_feeds
-from jobsy.discovery.search import corroborate_founder_sources, discover_via_search
-from jobsy.llm.factory import build_chat_model
-from jobsy.models import Lead, M1GraphState, RawArticle
+from jobsy.models import Lead, M1GraphState
 from jobsy.scoring.scorer import score_lead
-
-ArticleFetcher = Callable[[str, int], tuple[list[RawArticle], list[str]]]
-
-
-def _default_article_fetcher(
-    scope: str,
-    lookback_days: int,
-    *,
-    tavily_api_key: str = "",
-) -> tuple[list[RawArticle], list[str]]:
-    rss_articles, rss_errors = fetch_rss_feeds(lookback_days=lookback_days)
-    search_articles, search_errors = discover_via_search(
-        scope,
-        tavily_api_key=tavily_api_key,
-        lookback_days=lookback_days,
-    )
-    seen_urls: set[str] = set()
-    merged: list[RawArticle] = []
-    for item in [*rss_articles, *search_articles]:
-        key = item.url.strip().rstrip("/")
-        if key not in seen_urls:
-            seen_urls.add(key)
-            merged.append(item)
-    return merged, [*rss_errors, *search_errors]
 
 
 def build_m1_graph(
@@ -62,13 +36,6 @@ def build_m1_graph(
     """Construct and compile the Milestone 1 LangGraph workflow."""
     cfg = settings or get_settings()
     resolved_scoring = scoring_config or load_scoring_config(cfg.config_dir)
-
-    def _resolve_extractor(offline: bool) -> StartupExtractorProtocol:
-        if extractor is not None:
-            return extractor
-        if offline:
-            return FixtureStartupExtractor()
-        return LLMStartupExtractor(build_chat_model(cfg))
 
     def load_context(state: M1GraphState) -> dict[str, Any]:
         run_id = state.run_id or f"m1-{state.run_date.isoformat()}-{uuid.uuid4().hex[:8]}"
@@ -85,14 +52,18 @@ def build_m1_graph(
         if article_fetcher is not None:
             raw_articles, fetch_errors = article_fetcher(state.scope, state.lookback_days)
         else:
-            raw_articles, fetch_errors = _default_article_fetcher(
+            raw_articles, fetch_errors = default_article_fetcher(
                 state.scope,
                 state.lookback_days,
                 tavily_api_key=cfg.tavily_api_key,
             )
         errors.extend(fetch_errors)
 
-        active_extractor = _resolve_extractor(state.offline_fixture)
+        active_extractor = resolve_extractor(
+            cfg,
+            offline=state.offline_fixture,
+            override=extractor,
+        )
         extracted_leads: list[Lead] = []
         for article in raw_articles:
             try:
@@ -201,22 +172,7 @@ def run_m1_pipeline(
 
     resolved_fetcher = article_fetcher
     if offline_fixture and resolved_fetcher is None:
-        from jobsy.discovery.rss import parse_rss_xml
-
-        sample_file = fixture_path or (
-            Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "sample_rss.xml"
-        )
-
-        def _fixture_fetcher(_scope: str, _days: int) -> tuple[list[RawArticle], list[str]]:
-            xml_text = sample_file.read_text(encoding="utf-8")
-            articles = parse_rss_xml(
-                xml_text,
-                source_name="OfflineFixture",
-                lookback_days=3650,
-            )
-            return articles, []
-
-        resolved_fetcher = _fixture_fetcher
+        resolved_fetcher = make_fixture_fetcher(fixture_path)
 
     checkpoint_path = Path(cfg.checkpoint_db_path)
     if str(checkpoint_path) != ":memory:":

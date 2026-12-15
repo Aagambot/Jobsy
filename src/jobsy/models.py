@@ -186,6 +186,18 @@ class OutreachState(dict):
     """Typed dictionary wrapper kept flexible for LangGraph M1->M4 state keys."""
 
 
+class BudgetAllocation(BaseModel):
+    """FR4 daily budget calculation with day-20 credit reserve."""
+
+    run_date: date
+    credits_left: int
+    days_left_in_month: int
+    total_budget: int
+    normal_budget: int
+    exceptional_budget: int
+    reserve_active: bool = False
+
+
 class M1GraphState(BaseModel):
     """LangGraph state schema for Milestone 1 (Discovery -> Dedupe -> Score -> Persist)."""
 
@@ -200,6 +212,32 @@ class M1GraphState(BaseModel):
     extracted_leads: list[Lead] = Field(default_factory=list)
     deduped_leads: list[Lead] = Field(default_factory=list)
     scored_leads: list[Lead] = Field(default_factory=list)
+    persisted_count: int = 0
+    skipped_duplicates: int = 0
+    errors: Annotated[list[str], _append_errors] = Field(default_factory=list)
+
+
+class M2GraphState(BaseModel):
+    """LangGraph state schema for Milestone 2 (Budget + Backlog + Adaptive Widening)."""
+
+    run_id: str = ""
+    run_date: date = Field(default_factory=date.today)
+    scope: str = "mumbai"
+    lookback_days: int = 30
+    offline_fixture: bool = False
+    widen_count: int = 0
+    max_widens: int = 2
+    credits_left: int = 50
+    budget: BudgetAllocation | None = None
+    known_dedupe_keys: set[str] = Field(default_factory=set)
+    backlog: list[Lead] = Field(default_factory=list)
+    raw_articles: list[RawArticle] = Field(default_factory=list)
+    extracted_leads: list[Lead] = Field(default_factory=list)
+    deduped_leads: list[Lead] = Field(default_factory=list)
+    good_leads_new: list[Lead] = Field(default_factory=list)
+    skipped_leads: list[Lead] = Field(default_factory=list)
+    selected: list[Lead] = Field(default_factory=list)
+    remaining_backlog: list[Lead] = Field(default_factory=list)
     persisted_count: int = 0
     skipped_duplicates: int = 0
     errors: Annotated[list[str], _append_errors] = Field(default_factory=list)
