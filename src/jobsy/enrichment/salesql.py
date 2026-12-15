@@ -11,6 +11,7 @@ from typing import Any, Protocol
 import httpx
 
 from jobsy.config import Settings
+from jobsy.enrichment.salesql_oauth import SalesQLOAuthError, SalesQLOAuthTokenStore
 from jobsy.models import (
     EnrichmentResult,
     Lead,
@@ -150,8 +151,9 @@ class SalesQLStreamableMCPTransport:
 
     def __init__(
         self,
-        api_key: str,
+        api_key: str = "",
         *,
+        token_provider: Callable[[bool], str] | None = None,
         mcp_url: str = "https://mcp.salesql.com/mcp",
         max_retries: int = 3,
         base_backoff_seconds: float = 1.0,
@@ -159,9 +161,12 @@ class SalesQLStreamableMCPTransport:
         client: httpx.Client | None = None,
         sleep_fn: Callable[[float], None] = time.sleep,
     ) -> None:
-        if not api_key:
-            raise SalesQLError("SALESQL_API_KEY is required for SalesQL MCP.")
+        if not api_key and token_provider is None:
+            raise SalesQLError(
+                "Either SALESQL_API_KEY or an OAuth token_provider is required for SalesQL MCP."
+            )
         self.api_key = api_key
+        self._token_provider = token_provider
         self.mcp_url = mcp_url
         self.max_retries = max_retries
         self.base_backoff_seconds = base_backoff_seconds
@@ -176,9 +181,18 @@ class SalesQLStreamableMCPTransport:
         self._rpc_id += 1
         return self._rpc_id
 
-    def _headers(self) -> dict[str, str]:
+    def _resolve_bearer(self, *, force_refresh: bool = False) -> str:
+        if self.api_key:
+            return self.api_key
+        assert self._token_provider is not None
+        try:
+            return self._token_provider(force_refresh)
+        except SalesQLOAuthError as exc:
+            raise SalesQLError(str(exc)) from exc
+
+    def _headers(self, *, force_refresh: bool = False) -> dict[str, str]:
         headers = {
-            "Authorization": f"Bearer {self.api_key}",
+            "Authorization": f"Bearer {self._resolve_bearer(force_refresh=force_refresh)}",
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
         }
@@ -188,12 +202,32 @@ class SalesQLStreamableMCPTransport:
 
     def _post_with_retry(self, http: httpx.Client, payload: dict[str, Any]) -> httpx.Response:
         last_exc: Exception | None = None
+        refreshed_on_401 = False
         for attempt in range(self.max_retries + 1):
             try:
-                resp = http.post(self.mcp_url, json=payload, headers=self._headers())
+                resp = http.post(
+                    self.mcp_url,
+                    json=payload,
+                    headers=self._headers(force_refresh=refreshed_on_401),
+                )
                 session_hdr = resp.headers.get("mcp-session-id")
                 if session_hdr:
                     self._session_id = session_hdr
+
+                if (
+                    resp.status_code == 401
+                    and self._token_provider is not None
+                    and not refreshed_on_401
+                ):
+                    refreshed_on_401 = True
+                    resp = http.post(
+                        self.mcp_url,
+                        json=payload,
+                        headers=self._headers(force_refresh=True),
+                    )
+                    session_hdr = resp.headers.get("mcp-session-id")
+                    if session_hdr:
+                        self._session_id = session_hdr
 
                 if resp.status_code == 429 or 500 <= resp.status_code < 600:
                     if attempt < self.max_retries:
@@ -550,8 +584,18 @@ def build_enrichment_client(settings: Settings) -> EnrichmentClientProtocol:
     if settings.dry_run or provider == "mock":
         return MockSalesQLClient()
     if provider == "mcp":
+        token_provider: Callable[[bool], str] | None = None
+        if not settings.salesql_api_key:
+            store = SalesQLOAuthTokenStore(settings.salesql_token_path)
+
+            def _oauth_token(force_refresh: bool) -> str:
+                return store.get_access_token(force_refresh=force_refresh)
+
+            token_provider = _oauth_token
+
         transport = SalesQLStreamableMCPTransport(
             settings.salesql_api_key,
+            token_provider=token_provider,
             mcp_url=settings.salesql_mcp_url,
         )
         return SalesQLMCPClient(

@@ -20,6 +20,12 @@ from jobsy.enrichment.salesql import (
     SalesQLStreamableMCPTransport,
     build_enrichment_client,
 )
+from jobsy.enrichment.salesql_oauth import (
+    SalesQLOAuthToken,
+    SalesQLOAuthTokenStore,
+    discover_oauth_metadata,
+    run_salesql_oauth_login,
+)
 from jobsy.enrichment.service import enrich_leads
 from jobsy.graph.m3_pipeline import run_m3_pipeline
 from jobsy.models import Lead, LeadStatus, RawArticle
@@ -446,3 +452,160 @@ def test_mcp_two_step_search_then_enrich_and_quota_sync(tmp_path: Path) -> None:
         "enrich_person",
     ]
     assert any("Monthly SalesQL credit cap (1)" in err for err in summary.errors)
+
+
+@respx.mock
+def test_salesql_oauth_pkce_discovery_login_and_401_refresh(tmp_path: Path) -> None:
+    mcp_url = "https://mcp.salesql.com/mcp"
+    respx.post(mcp_url).mock(
+        side_effect=[
+            # 1) Discovery probe returns 401 with resource_metadata
+            httpx.Response(
+                401,
+                headers={
+                    "WWW-Authenticate": (
+                        'Bearer resource_metadata="https://mcp.salesql.com/.well-known/oauth-protected-resource"'
+                    )
+                },
+            ),
+            # 2) initialize with expired token returns 401 -> triggers refresh
+            httpx.Response(401),
+            # 3) initialize with refreshed token succeeds
+            httpx.Response(
+                200,
+                json={"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-03-26"}},
+            ),
+            httpx.Response(202),
+            # 4) get_account_status succeeds with refreshed Bearer token
+            httpx.Response(
+                200,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "result": {"structuredContent": {"plan": "free", "credits_remaining": 50}},
+                },
+            ),
+        ]
+    )
+    respx.get("https://mcp.salesql.com/.well-known/oauth-protected-resource").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "authorization_servers": ["https://auth.salesql.com"],
+                "scopes_supported": ["enrich:emails"],
+            },
+        )
+    )
+    respx.get("https://auth.salesql.com/.well-known/oauth-authorization-server").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "authorization_endpoint": "https://auth.salesql.com/authorize",
+                "token_endpoint": "https://auth.salesql.com/token",
+                "registration_endpoint": "https://auth.salesql.com/register",
+            },
+        )
+    )
+    respx.post("https://auth.salesql.com/register").mock(
+        return_value=httpx.Response(201, json={"client_id": "dyn-client-1"})
+    )
+    respx.post("https://auth.salesql.com/token").mock(
+        side_effect=[
+            httpx.Response(
+                200,
+                json={
+                    "access_token": "tok-initial",
+                    "refresh_token": "ref-1",
+                    "expires_in": 3600,
+                },
+            ),
+            httpx.Response(
+                200,
+                json={
+                    "access_token": "tok-refreshed",
+                    "refresh_token": "ref-2",
+                    "expires_in": 3600,
+                },
+            ),
+        ]
+    )
+
+    token_path = tmp_path / "salesql_token.json"
+
+    def fake_browser(auth_url: str) -> bool:
+        from urllib.parse import parse_qs, urlparse
+        from urllib.request import urlopen
+
+        qs = parse_qs(urlparse(auth_url).query)
+        redirect_uri = qs["redirect_uri"][0]
+        state = qs["state"][0]
+        with urlopen(f"{redirect_uri}?code=auth-code-123&state={state}") as resp:
+            assert resp.status == 200
+        return True
+
+    with httpx.Client() as http:
+        meta = discover_oauth_metadata(mcp_url, client=http)
+        assert meta.registration_endpoint == "https://auth.salesql.com/register"
+
+    # Set up probe + refreshed MCP responses for run_salesql_oauth_login + call_tool
+    respx.post(mcp_url).mock(
+        side_effect=[
+            httpx.Response(
+                401,
+                headers={
+                    "WWW-Authenticate": (
+                        'Bearer resource_metadata="https://mcp.salesql.com/.well-known/oauth-protected-resource"'
+                    )
+                },
+            ),
+            httpx.Response(401),
+            httpx.Response(
+                200,
+                json={"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-03-26"}},
+            ),
+            httpx.Response(202),
+            httpx.Response(
+                200,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "result": {"structuredContent": {"plan": "free", "credits_remaining": 50}},
+                },
+            ),
+        ]
+    )
+
+    with httpx.Client() as http:
+        token = run_salesql_oauth_login(
+            mcp_url=mcp_url,
+            token_path=token_path,
+            open_browser=fake_browser,
+            timeout_seconds=5,
+            client=http,
+        )
+        assert token.access_token == "tok-initial"
+        assert token_path.exists()
+
+        # Verify build_enrichment_client works with NO salesql_api_key
+        cfg = _make_settings(
+            tmp_path,
+            dry_run=False,
+            salesql_provider="mcp",
+            salesql_api_key="",
+            salesql_token_path=token_path,
+        )
+        assert isinstance(build_enrichment_client(cfg), SalesQLMCPClient)
+
+        # Verify 401 on MCP call triggers OAuth refresh_token exchange and succeeds
+        store = SalesQLOAuthTokenStore(token_path, client=http)
+        assert isinstance(store.load(), SalesQLOAuthToken)
+        transport = SalesQLStreamableMCPTransport(
+            token_provider=lambda force: store.get_access_token(force_refresh=force),
+            mcp_url=mcp_url,
+            client=http,
+        )
+        status = SalesQLMCPClient(transport.call_tool).get_account_status()
+        assert status.credits_remaining == 50
+        saved_after = store.load()
+        assert saved_after is not None
+        assert saved_after.access_token == "tok-refreshed"

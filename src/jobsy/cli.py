@@ -19,7 +19,12 @@ from jobsy.drafting.drafter import (
     compose_email_draft,
 )
 from jobsy.drafting.validator import validate_email_draft
-from jobsy.enrichment.salesql import build_enrichment_client
+from jobsy.enrichment.salesql import (
+    SalesQLMCPClient,
+    SalesQLStreamableMCPTransport,
+    build_enrichment_client,
+)
+from jobsy.enrichment.salesql_oauth import SalesQLOAuthTokenStore, run_salesql_oauth_login
 from jobsy.enrichment.service import enrich_leads
 from jobsy.graph.followup_pipeline import run_followup_pipeline
 from jobsy.graph.m1_pipeline import run_m1_pipeline
@@ -389,6 +394,28 @@ def analytics() -> None:
     console.print(
         f"[bold cyan]Calibration:[/bold cyan] threshold={report.recommended_threshold} "
         f"({report.recommendation_reason})"
+    )
+
+
+@app.command("salesql-login")
+def salesql_login() -> None:
+    """Sign in to SalesQL Free MCP via OAuth 2.1 + PKCE and save tokens locally."""
+    settings = get_settings()
+    console.print(f"Opening browser to authorize SalesQL MCP ({settings.salesql_mcp_url})...")
+    run_salesql_oauth_login(
+        mcp_url=settings.salesql_mcp_url,
+        token_path=settings.salesql_token_path,
+    )
+    store = SalesQLOAuthTokenStore(settings.salesql_token_path)
+    transport = SalesQLStreamableMCPTransport(
+        token_provider=lambda force: store.get_access_token(force_refresh=force),
+        mcp_url=settings.salesql_mcp_url,
+    )
+    status = SalesQLMCPClient(transport.call_tool).get_account_status()
+    console.print(
+        f"[bold green]SalesQL OAuth saved[/bold green] to {settings.salesql_token_path} | "
+        f"plan={status.plan} | credits_remaining={status.credits_remaining} | "
+        f"daily_limit={status.daily_limit}"
     )
 
 

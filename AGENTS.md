@@ -12,6 +12,7 @@ LangGraph-based startup outreach pipeline built milestone-by-milestone per [PRD 
 - Run full M4 outreach pipeline (offline): `uv run jobsy run --offline-fixture --skip-founder-gate`
 - Run M3 enrichment only: `uv run jobsy enrich`
 - Run M4 drafting only: `uv run jobsy draft`
+- Sign in to SalesQL Free MCP (OAuth 2.1): `uv run jobsy salesql-login`
 - Run M5 follow-up scan: `uv run jobsy followup`
 - Run M6 analytics & calibration: `uv run jobsy analytics`
 - List stored leads: `uv run jobsy leads`
