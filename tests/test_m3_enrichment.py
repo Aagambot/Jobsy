@@ -368,24 +368,33 @@ def test_mcp_two_step_search_then_enrich_and_quota_sync(tmp_path: Path) -> None:
     def fake_mcp(tool: str, args: dict[str, Any]) -> dict[str, Any]:
         tool_calls.append((tool, args))
         if tool == "get_account_status":
-            return {"plan": "free", "credits_remaining": 1, "daily_remaining": 5}
-        if tool == "search_people":
-            if args.get("organization_domain") == "missing.in":
-                return {"people": []}
             return {
-                "people": [
+                "plan": "Free",
+                "credits": 1,
+                "rate_limits": {"persons/enrich": {"daily": 50, "minute": 10}},
+            }
+        if tool == "search_people":
+            params = args.get("params", {})
+            if params.get("full_names") == ["Nobody Here"]:
+                return {"results": []}
+            return {
+                "results": [
                     {
-                        "id": "p-99",
+                        "uuid": "p-99",
                         "full_name": "Rohan Mehta",
-                        "organization_domain": "kalaai.in",
+                        "organization": {"website_domain": "kalaai.in", "name": "KalaAI"},
                         "linkedin_url": "https://linkedin.com/in/rohan-mehta",
                     }
                 ]
             }
         if tool == "enrich_person":
+            params = args.get("params", {})
             return {
-                "emails": [{"email": "rohan@kalaai.in", "status": "valid"}],
-                "linkedin_url": args.get("linkedin_url"),
+                "found": True,
+                "person": {
+                    "emails": [{"email": "rohan@kalaai.in", "status": "valid"}],
+                    "linkedin_url": params.get("linkedin_url"),
+                },
             }
         return {}
 

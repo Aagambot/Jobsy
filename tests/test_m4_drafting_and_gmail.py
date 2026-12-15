@@ -39,7 +39,25 @@ def _make_settings(tmp_path: Path, **overrides: Any) -> Settings:
 
 
 def test_select_relevant_project_matches_domain_tags() -> None:
-    profile = load_profile_config(Path(__file__).resolve().parents[1] / "config")
+    live_profile = load_profile_config(Path(__file__).resolve().parents[1] / "config")
+    assert len(live_profile.get("candidate", {}).get("projects", [])) >= 1
+
+    profile = {
+        "candidate": {
+            "projects": [
+                {
+                    "name": "Multi-Agent LangGraph Pipeline",
+                    "tags": ["ai", "llm", "agents", "langgraph", "python"],
+                    "summary": "Built stateful LLM workflows.",
+                },
+                {
+                    "name": "Cloud-Native Backend Service",
+                    "tags": ["backend", "cloud", "fastapi", "api", "docker"],
+                    "summary": "Designed async Python APIs.",
+                },
+            ]
+        }
+    }
     ai_lead = Lead(
         company="AgentCo",
         domain="agent.ai",

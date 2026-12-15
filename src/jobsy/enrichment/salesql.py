@@ -417,7 +417,12 @@ def _pick_matching_person(lead: Lead, search_payload: dict[str, Any]) -> dict[st
 
         org = person.get("organization") if isinstance(person.get("organization"), dict) else {}
         cand_domain = normalize_domain(
-            str(person.get("organization_domain") or org.get("domain") or "")
+            str(
+                person.get("organization_domain")
+                or org.get("website_domain")
+                or org.get("domain")
+                or ""
+            )
         )
         cand_company = str(
             person.get("company") or person.get("organization_name") or org.get("name") or ""
@@ -461,42 +466,56 @@ class SalesQLMCPClient:
     def get_account_status(self) -> SalesQLAccountStatus:
         """Query live Free/Paid quota and rate limits (costs 0 credits)."""
         payload = self._caller(self._status_tool, {})
-        credits_block = payload.get("credits") if isinstance(payload.get("credits"), dict) else {}
+        raw_credits = payload.get("credits")
+        credits_block = raw_credits if isinstance(raw_credits, dict) else {}
         limits_block = (
             payload.get("rate_limits") if isinstance(payload.get("rate_limits"), dict) else {}
         )
+        enrich_limits = (
+            limits_block.get("persons/enrich")
+            if isinstance(limits_block.get("persons/enrich"), dict)
+            else {}
+        )
+        direct_credits = raw_credits if not isinstance(raw_credits, dict) else None
         return SalesQLAccountStatus(
             plan=str(payload.get("plan") or payload.get("tier") or "free").lower(),
             credits_remaining=_parse_int_or_none(
                 payload.get("credits_remaining")
-                or payload.get("remaining_credits")
-                or credits_block.get("remaining")
+                if payload.get("credits_remaining") is not None
+                else (
+                    payload.get("remaining_credits")
+                    if payload.get("remaining_credits") is not None
+                    else (
+                        direct_credits
+                        if direct_credits is not None
+                        else credits_block.get("remaining")
+                    )
+                )
             ),
             daily_limit=_parse_int_or_none(
-                payload.get("daily_limit") or limits_block.get("daily_limit")
+                payload.get("daily_limit")
+                or enrich_limits.get("daily")
+                or limits_block.get("daily_limit")
             ),
             daily_remaining=_parse_int_or_none(
                 payload.get("daily_remaining") or limits_block.get("daily_remaining")
             ),
             per_minute_limit=_parse_int_or_none(
-                payload.get("per_minute_limit") or limits_block.get("per_minute_limit")
+                payload.get("per_minute_limit")
+                or enrich_limits.get("minute")
+                or limits_block.get("per_minute_limit")
             ),
         )
 
     def lookup_email(self, lead: Lead) -> EnrichmentResult:
         linkedin_url = lead.founder_linkedin_url
-        person_id: str | None = None
 
         if not linkedin_url:
-            first_name, last_name = _split_name(lead.founder_name)
-            search_args: dict[str, Any] = {
-                "first_name": first_name,
-                "last_name": last_name,
-                "organization_name": lead.company,
+            search_params: dict[str, Any] = {
+                "full_names": [lead.founder_name],
+                "has_emails": True,
             }
-            if lead.domain and not lead.domain.endswith(".unknown"):
-                search_args["organization_domain"] = lead.domain
-            search_payload = self._caller(self._search_tool, search_args)
+            search_payload = self._caller(self._search_tool, {"params": search_params})
             matched = _pick_matching_person(lead, search_payload)
             if matched is None:
                 return EnrichmentResult(
@@ -507,26 +526,25 @@ class SalesQLMCPClient:
                 )
             raw_li = matched.get("linkedin_url") or matched.get("person_url")
             linkedin_url = normalize_linkedin_url(str(raw_li)) if raw_li else None
-            raw_pid = matched.get("person_id") or matched.get("id")
-            person_id = str(raw_pid) if raw_pid else None
             if self._request_delay > 0:
                 self._sleep(self._request_delay)
 
-        enrich_args: dict[str, Any] = {}
+        enrich_params: dict[str, Any] = {}
         if linkedin_url:
-            enrich_args["linkedin_url"] = linkedin_url
-        elif person_id:
-            enrich_args["person_id"] = person_id
+            enrich_params["linkedin_url"] = linkedin_url
         else:
             first_name, last_name = _split_name(lead.founder_name)
-            enrich_args = {
+            enrich_params = {
                 "first_name": first_name,
-                "last_name": last_name,
+                "full_name": lead.founder_name,
                 "organization_name": lead.company,
-                "domain": lead.domain,
             }
+            if last_name:
+                enrich_params["last_name"] = last_name
+            if lead.domain and not lead.domain.endswith(".unknown"):
+                enrich_params["organization_domain"] = lead.domain
 
-        payload = self._caller(self._enrich_tool, enrich_args)
+        payload = self._caller(self._enrich_tool, {"params": enrich_params})
         email, parsed_li = _extract_email_from_payload(payload)
         return EnrichmentResult(
             found=bool(email),
