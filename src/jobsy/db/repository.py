@@ -15,6 +15,7 @@ from jobsy.models import (
     Lead,
     LeadStatus,
     ScoreBreakdown,
+    TrackedThread,
     normalize_domain,
     normalize_founder_name,
     normalize_linkedin_url,
@@ -50,16 +51,19 @@ class LeadRepository:
         schema_sql = _SCHEMA_PATH.read_text(encoding="utf-8")
         with self._connect() as conn:
             conn.executescript(schema_sql)
-            cols = {row["name"] for row in conn.execute("PRAGMA table_info(leads)").fetchall()}
-            if "email" not in cols:
+            lead_cols = {row["name"] for row in conn.execute("PRAGMA table_info(leads)").fetchall()}
+            if "email" not in lead_cols:
                 conn.execute("ALTER TABLE leads ADD COLUMN email TEXT;")
-            if "no_email_until" not in cols:
+            if "no_email_until" not in lead_cols:
                 conn.execute("ALTER TABLE leads ADD COLUMN no_email_until TEXT;")
-            cols = {row["name"] for row in conn.execute("PRAGMA table_info(leads)").fetchall()}
-            if "email" not in cols:
-                conn.execute("ALTER TABLE leads ADD COLUMN email TEXT;")
-            if "no_email_until" not in cols:
-                conn.execute("ALTER TABLE leads ADD COLUMN no_email_until TEXT;")
+
+            email_cols = {
+                row["name"] for row in conn.execute("PRAGMA table_info(emails)").fetchall()
+            }
+            if "followup_draft_id" not in email_cols:
+                conn.execute("ALTER TABLE emails ADD COLUMN followup_draft_id TEXT;")
+            if "followup_drafted_at" not in email_cols:
+                conn.execute("ALTER TABLE emails ADD COLUMN followup_drafted_at TEXT;")
 
     @staticmethod
     def make_name_key(domain: str, founder_name: str) -> str:
@@ -164,6 +168,8 @@ class LeadRepository:
                     """
                     UPDATE leads
                     SET founder_linkedin_url = ?,
+                        email = COALESCE(email, ?),
+                        no_email_until = COALESCE(no_email_until, ?),
                         sources_json = ?,
                         founder_source_count = ?,
                         score = ?,
@@ -173,6 +179,8 @@ class LeadRepository:
                     """,
                     (
                         merged_li,
+                        lead.email,
+                        lead.no_email_until.isoformat() if lead.no_email_until else None,
                         json.dumps(merged_sources),
                         source_count,
                         best_score,
@@ -192,10 +200,10 @@ class LeadRepository:
                 """
                 INSERT INTO leads (
                     company, domain, founder_name, normalized_founder_name,
-                    founder_linkedin_url, location, stage, funding_date, summary,
-                    source_url, sources_json, founder_source_count,
-                    score, score_breakdown_json, status
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    founder_linkedin_url, email, no_email_until, location, stage,
+                    funding_date, summary, source_url, sources_json,
+                    founder_source_count, score, score_breakdown_json, status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     lead.company,
@@ -203,6 +211,8 @@ class LeadRepository:
                     lead.founder_name,
                     norm_name,
                     norm_li,
+                    lead.email,
+                    lead.no_email_until.isoformat() if lead.no_email_until else None,
                     lead.location,
                     lead.stage,
                     lead.funding_date.isoformat() if lead.funding_date else None,
@@ -535,6 +545,141 @@ class LeadRepository:
         with self._connect() as conn:
             rows = conn.execute("SELECT * FROM emails ORDER BY id ASC").fetchall()
         return [dict(row) for row in rows]
+
+    def get_tracked_threads(self) -> list[TrackedThread]:
+        """Return active outreach threads awaiting sent detection, reply check, or follow-up."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    e.id AS email_id,
+                    e.lead_id AS lead_id,
+                    l.company AS company,
+                    l.founder_name AS founder_name,
+                    COALESCE(l.email, '') AS to_email,
+                    l.stage AS stage,
+                    e.thread_id AS thread_id,
+                    e.draft_id AS draft_id,
+                    l.status AS lead_status,
+                    e.drafted_at AS drafted_at,
+                    e.sent_at AS sent_at,
+                    e.followup_due AS followup_due,
+                    e.replied_at AS replied_at,
+                    e.followup_draft_id AS followup_draft_id
+                FROM emails e
+                JOIN leads l ON l.id = e.lead_id
+                WHERE e.thread_id IS NOT NULL AND e.thread_id != ''
+                  AND l.status IN ('drafted', 'sent', 'closed')
+                  AND e.replied_at IS NULL
+                ORDER BY e.id ASC
+                """
+            ).fetchall()
+        return [
+            TrackedThread(
+                email_id=row["email_id"],
+                lead_id=row["lead_id"],
+                company=row["company"],
+                founder_name=row["founder_name"],
+                to_email=row["to_email"],
+                stage=row["stage"],
+                thread_id=row["thread_id"],
+                draft_id=row["draft_id"],
+                lead_status=LeadStatus(row["lead_status"]),
+                drafted_at=(
+                    datetime.fromisoformat(row["drafted_at"]) if row["drafted_at"] else None
+                ),
+                sent_at=datetime.fromisoformat(row["sent_at"]) if row["sent_at"] else None,
+                followup_due=(
+                    date.fromisoformat(row["followup_due"]) if row["followup_due"] else None
+                ),
+                replied_at=(
+                    datetime.fromisoformat(row["replied_at"]) if row["replied_at"] else None
+                ),
+                followup_draft_id=row["followup_draft_id"],
+            )
+            for row in rows
+        ]
+
+    def mark_thread_sent(
+        self,
+        email_id: int,
+        lead_id: int,
+        *,
+        sent_at: datetime,
+        followup_due: date,
+    ) -> None:
+        """Record sent timestamp + follow-up due date and transition lead to sent."""
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE emails
+                SET sent_at = COALESCE(sent_at, ?),
+                    followup_due = COALESCE(followup_due, ?)
+                WHERE id = ?
+                """,
+                (sent_at.isoformat(timespec="seconds"), followup_due.isoformat(), email_id),
+            )
+            conn.execute(
+                """
+                UPDATE leads
+                SET status = ?, updated_at = datetime('now')
+                WHERE id = ? AND status = 'drafted'
+                """,
+                (LeadStatus.SENT.value, lead_id),
+            )
+
+    def mark_thread_replied(
+        self,
+        email_id: int,
+        lead_id: int,
+        *,
+        replied_at: datetime,
+    ) -> None:
+        """Record reply timestamp and stop any future follow-ups."""
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE emails SET replied_at = ? WHERE id = ?",
+                (replied_at.isoformat(timespec="seconds"), email_id),
+            )
+            conn.execute(
+                "UPDATE leads SET status = ?, updated_at = datetime('now') WHERE id = ?",
+                (LeadStatus.REPLIED.value, lead_id),
+            )
+
+    def mark_thread_bounced(self, lead_id: int) -> None:
+        """Mark lead as bounced and stop follow-ups."""
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE leads SET status = ?, updated_at = datetime('now') WHERE id = ?",
+                (LeadStatus.BOUNCED.value, lead_id),
+            )
+
+    def record_followup_draft(
+        self,
+        email_id: int,
+        lead_id: int,
+        *,
+        followup_draft_id: str,
+        followup_drafted_at: datetime,
+    ) -> None:
+        """Record the single allowed follow-up draft and close follow-up sequence."""
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE emails
+                SET followup_draft_id = ?, followup_drafted_at = ?
+                WHERE id = ?
+                """,
+                (
+                    followup_draft_id,
+                    followup_drafted_at.isoformat(timespec="seconds"),
+                    email_id,
+                ),
+            )
+            conn.execute(
+                "UPDATE leads SET status = ?, updated_at = datetime('now') WHERE id = ?",
+                (LeadStatus.CLOSED.value, lead_id),
+            )
 
     def record_run_log(
         self,

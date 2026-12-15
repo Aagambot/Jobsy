@@ -315,3 +315,67 @@ class M4GraphState(M3GraphState):
     rejected_drafts: list[str] = Field(default_factory=list)
     gmail_draft_ids: list[str] = Field(default_factory=list)
     sheets_synced: bool = False
+
+
+class TrackedThread(BaseModel):
+    """Joined email + lead record monitored by the M5 followup graph."""
+
+    email_id: int
+    lead_id: int
+    company: str
+    founder_name: str
+    to_email: str
+    stage: str = "unknown"
+    thread_id: str
+    draft_id: str | None = None
+    lead_status: LeadStatus
+    drafted_at: datetime | None = None
+    sent_at: datetime | None = None
+    followup_due: date | None = None
+    replied_at: datetime | None = None
+    followup_draft_id: str | None = None
+
+
+class FollowupGraphState(BaseModel):
+    """LangGraph state schema for Milestone 5 separate followup graph."""
+
+    run_id: str = ""
+    run_date: date = Field(default_factory=date.today)
+    tracked_threads: list[TrackedThread] = Field(default_factory=list)
+    newly_sent_count: int = 0
+    replied_count: int = 0
+    bounced_count: int = 0
+    due_followups: list[TrackedThread] = Field(default_factory=list)
+    followup_draft_ids: list[str] = Field(default_factory=list)
+    sheets_synced: bool = False
+    errors: Annotated[list[str], _append_errors] = Field(default_factory=list)
+
+
+class ScoreBucketStats(BaseModel):
+    """Outcome breakdown for a score tier (M6 analytics)."""
+
+    bucket: str
+    total_leads: int = 0
+    sent_count: int = 0
+    replied_count: int = 0
+    bounced_count: int = 0
+    reply_rate: float = 0.0
+
+
+class AnalyticsReport(BaseModel):
+    """M6 calibration and outreach metrics summary."""
+
+    total_leads: int = 0
+    status_counts: dict[str, int] = Field(default_factory=dict)
+    credits_spent: int = 0
+    credits_found: int = 0
+    credits_not_found: int = 0
+    credit_waste_rate: float = 0.0
+    sent_total: int = 0
+    replied_total: int = 0
+    bounced_total: int = 0
+    reply_rate: float = 0.0
+    bounce_rate: float = 0.0
+    score_buckets: list[ScoreBucketStats] = Field(default_factory=list)
+    recommended_threshold: int = 70
+    recommendation_reason: str = ""

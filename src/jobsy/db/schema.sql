@@ -57,6 +57,8 @@ CREATE TABLE IF NOT EXISTS emails (
     sent_at TEXT,
     followup_due TEXT,
     replied_at TEXT,
+    followup_draft_id TEXT,
+    followup_drafted_at TEXT,
     FOREIGN KEY (lead_id) REFERENCES leads(id) ON DELETE CASCADE
 );
 

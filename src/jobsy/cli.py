@@ -10,7 +10,8 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from jobsy.config import get_settings
+from jobsy.analytics import compute_analytics_report
+from jobsy.config import get_settings, load_scoring_config
 from jobsy.db.repository import LeadRepository
 from jobsy.drafting.drafter import (
     LLMPersonalizationGenerator,
@@ -20,6 +21,7 @@ from jobsy.drafting.drafter import (
 from jobsy.drafting.validator import validate_email_draft
 from jobsy.enrichment.salesql import build_enrichment_client
 from jobsy.enrichment.service import enrich_leads
+from jobsy.graph.followup_pipeline import run_followup_pipeline
 from jobsy.graph.m1_pipeline import run_m1_pipeline
 from jobsy.graph.m2_pipeline import run_m2_pipeline
 from jobsy.graph.m3_pipeline import run_m3_pipeline
@@ -324,6 +326,69 @@ def draft(
     console.print(
         f"[bold green]Drafting complete[/bold green] | "
         f"created={created_count} | rejected={rejected_count} | synced={counts}"
+    )
+
+
+@app.command()
+def followup(
+    run_date_str: Annotated[
+        str | None,
+        typer.Option("--run-date", help="Override run date (YYYY-MM-DD)"),
+    ] = None,
+) -> None:
+    """Run Milestone 5 separate followup LangGraph on tracked Gmail threads."""
+    settings = get_settings()
+    parsed_date = date.fromisoformat(run_date_str) if run_date_str else None
+    state = run_followup_pipeline(run_date=parsed_date, settings=settings)
+    console.print(
+        f"[bold green]Followup {state.run_id} complete[/bold green] | "
+        f"tracked={len(state.tracked_threads)} | "
+        f"newly_sent={state.newly_sent_count} | "
+        f"replied={state.replied_count} | "
+        f"bounced={state.bounced_count} | "
+        f"followup_drafts={len(state.followup_draft_ids)} | "
+        f"sheets_synced={state.sheets_synced}"
+    )
+    for err in state.errors:
+        console.print(f"  - [yellow]{err}[/yellow]")
+
+
+@app.command()
+def analytics() -> None:
+    """Display Milestone 6 outreach metrics and score-threshold calibration report."""
+    settings = get_settings()
+    scoring_cfg = load_scoring_config(settings.config_dir)
+    current_threshold = int(scoring_cfg.get("good_lead_threshold", 70))
+    repo = LeadRepository(settings.db_path)
+    report = compute_analytics_report(repo, current_threshold=current_threshold)
+
+    console.print(
+        f"[bold]Jobsy Analytics[/bold] | leads={report.total_leads} | "
+        f"credits={report.credits_spent} (found={report.credits_found}, "
+        f"waste={report.credit_waste_rate:.1%}) | "
+        f"sent={report.sent_total} | reply_rate={report.reply_rate:.1%} | "
+        f"bounce_rate={report.bounce_rate:.1%}"
+    )
+    table = Table(title="Outcome by Score Bucket")
+    table.add_column("Score Bucket")
+    table.add_column("Leads", justify="right")
+    table.add_column("Sent", justify="right")
+    table.add_column("Replied", justify="right")
+    table.add_column("Bounced", justify="right")
+    table.add_column("Reply Rate", justify="right")
+    for bucket in report.score_buckets:
+        table.add_row(
+            bucket.bucket,
+            str(bucket.total_leads),
+            str(bucket.sent_count),
+            str(bucket.replied_count),
+            str(bucket.bounced_count),
+            f"{bucket.reply_rate:.1%}",
+        )
+    console.print(table)
+    console.print(
+        f"[bold cyan]Calibration:[/bold cyan] threshold={report.recommended_threshold} "
+        f"({report.recommendation_reason})"
     )
 
 

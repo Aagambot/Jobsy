@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from email.mime.application import MIMEApplication
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -38,6 +39,8 @@ class GmailThreadStatus:
     replied: bool = False
     bounced: bool = False
     message_count: int = 0
+    sent_at: datetime | None = None
+    replied_at: datetime | None = None
 
 
 class GmailClientProtocol(Protocol):
@@ -213,14 +216,24 @@ class GoogleGmailClient:
         sent = False
         replied = False
         bounced = False
+        sent_at: datetime | None = None
+        replied_at: datetime | None = None
         sender_l = sender_email.lower().strip()
 
         for msg in messages:
             label_ids = set(msg.get("labelIds", []))
             if "DRAFT" in label_ids:
                 continue
+            internal_ms = msg.get("internalDate")
+            msg_dt = (
+                datetime.fromtimestamp(int(internal_ms) / 1000, tz=UTC).replace(tzinfo=None)
+                if internal_ms and str(internal_ms).isdigit()
+                else None
+            )
             if "SENT" in label_ids:
                 sent = True
+                if sent_at is None and msg_dt is not None:
+                    sent_at = msg_dt
             headers = {
                 str(h.get("name", "")).lower(): str(h.get("value", ""))
                 for h in msg.get("payload", {}).get("headers", [])
@@ -231,6 +244,8 @@ class GoogleGmailClient:
                 bounced = True
             elif "SENT" not in label_ids and (not sender_l or sender_l not in from_hdr):
                 replied = True
+                if replied_at is None and msg_dt is not None:
+                    replied_at = msg_dt
 
         return GmailThreadStatus(
             thread_id=thread_id,
@@ -238,6 +253,8 @@ class GoogleGmailClient:
             replied=replied,
             bounced=bounced,
             message_count=len(messages),
+            sent_at=sent_at,
+            replied_at=replied_at,
         )
 
 

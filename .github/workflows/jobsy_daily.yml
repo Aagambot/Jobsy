@@ -1,0 +1,34 @@
+name: Jobsy Daily Outreach & Follow-up
+
+on:
+  schedule:
+    - cron: "30 2 * * *" # 08:00 IST daily
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Run in DRY_RUN mode (no external SalesQL/Gmail API calls)"
+        required: false
+        default: "true"
+
+jobs:
+  outreach:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: uv sync
+      - name: Run daily outreach & follow-up pipelines
+        env:
+          DRY_RUN: ${{ inputs.dry_run || 'true' }}
+          LLM_PROVIDER: gemini
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+          SALESQL_PROVIDER: ${{ vars.SALESQL_PROVIDER || 'mock' }}
+          SALESQL_API_KEY: ${{ secrets.SALESQL_API_KEY }}
+          LANGCHAIN_TRACING_V2: "false"
+        run: |
+          uv run jobsy run
+          uv run jobsy followup
+          uv run jobsy analytics

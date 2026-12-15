@@ -71,9 +71,7 @@ class Settings(BaseSettings):
     google_oauth_client_secrets_path: Path = Field(
         default_factory=lambda: Path("credentials/client_secret.json")
     )
-    google_oauth_token_path: Path = Field(
-        default_factory=lambda: Path("credentials/token.json")
-    )
+    google_oauth_token_path: Path = Field(default_factory=lambda: Path("credentials/token.json"))
     gmail_draft_label: str = Field(default="Outreach/Pending")
     google_sheets_spreadsheet_id: str = Field(default="")
     drafts_preview_dir: Path = Field(default_factory=lambda: Path("data/drafts"))

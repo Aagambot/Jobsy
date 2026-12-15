@@ -9,6 +9,11 @@ LangGraph-based startup outreach pipeline built milestone-by-milestone per [PRD 
 - Run linter: `uv run ruff check .`
 - Run formatter check: `uv run ruff format --check .`
 - Run M1 offline fixture check: `uv run jobsy discover --offline-fixture`
+- Run full M4 outreach pipeline (offline): `uv run jobsy run --offline-fixture --skip-founder-gate`
+- Run M3 enrichment only: `uv run jobsy enrich`
+- Run M4 drafting only: `uv run jobsy draft`
+- Run M5 follow-up scan: `uv run jobsy followup`
+- Run M6 analytics & calibration: `uv run jobsy analytics`
 - List stored leads: `uv run jobsy leads`
 - Export leads to CSV: `uv run jobsy export-csv`
 

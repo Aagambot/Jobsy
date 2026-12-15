@@ -77,6 +77,8 @@ def _build_sheet_tables(repo: LeadRepository) -> dict[str, list[list[str]]]:
             "sent_at",
             "followup_due",
             "replied_at",
+            "followup_draft_id",
+            "followup_drafted_at",
         ]
     ]
     for em in repo.list_emails():
@@ -91,6 +93,8 @@ def _build_sheet_tables(repo: LeadRepository) -> dict[str, list[list[str]]]:
                 str(em["sent_at"] or ""),
                 str(em["followup_due"] or ""),
                 str(em["replied_at"] or ""),
+                str(em.get("followup_draft_id") or ""),
+                str(em.get("followup_drafted_at") or ""),
             ]
         )
 
