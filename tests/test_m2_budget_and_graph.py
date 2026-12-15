@@ -248,3 +248,59 @@ def test_widen_and_live_runs_skip_already_extracted_article_urls(tmp_path: Path)
         article_fetcher=fetcher,
     )
     assert extracted_urls == []
+
+
+def test_429_quota_error_stops_early_and_does_not_cache_failed_urls(tmp_path: Path) -> None:
+    from jobsy.graph.common import extract_articles_parallel
+    from jobsy.models import ExtractedStartup
+
+    cfg = Settings(
+        db_path=tmp_path / "jobsy.db",
+        checkpoint_db_path=tmp_path / "checkpoints.db",
+        config_dir=Path(__file__).resolve().parents[1] / "config",
+    )
+    batch_calls: list[list[str]] = []
+
+    class _QuotaBatchExtractor:
+        def extract(self, _article: RawArticle) -> ExtractedStartup | None:
+            return None
+
+        def extract_batch(self, articles: list[RawArticle]) -> list[ExtractedStartup]:
+            batch_calls.append([a.url for a in articles])
+            if len(batch_calls) == 1:
+                return [
+                    ExtractedStartup(
+                        company="GoodCo",
+                        domain="good.in",
+                        founder_names=["Rohan Mehta"],
+                        stage="seed",
+                        is_funding_round=True,
+                        source_url=articles[0].url,
+                    )
+                ]
+            raise RuntimeError("429 RESOURCE_EXHAUSTED: FreeTier limit 20 exceeded")
+
+    articles = [
+        RawArticle(
+            title=f"Startup {i}",
+            url=f"https://inc42.com/s-{i}",
+            source_name="Inc42",
+            content="Seed funding.",
+        )
+        for i in range(15)
+    ]
+    leads, succeeded, errors = extract_articles_parallel(
+        articles,
+        _QuotaBatchExtractor(),  # type: ignore[arg-type]
+        batch_size=5,
+    )
+    assert len(leads) == 1
+    assert len(batch_calls) == 2  # halted before 3rd batch on 429
+    assert len(succeeded) == 5  # only batch 1 succeeded
+    assert len(errors) == 1 and "quota" in errors[0].lower()
+
+    repo = LeadRepository(cfg.db_path)
+    repo.mark_articles_processed(succeeded)
+    cached = repo.get_processed_article_urls()
+    assert "https://inc42.com/s-0" in cached
+    assert "https://inc42.com/s-5" not in cached

@@ -126,6 +126,12 @@ class ExtractedStartup(BaseModel):
         return normalize_domain(str(value) if value is not None else "")
 
 
+class ExtractedStartupBatch(BaseModel):
+    """Batch of structured startup funding extractions from multiple articles."""
+
+    items: list[ExtractedStartup] = Field(default_factory=list)
+
+
 class ScoreBreakdown(BaseModel):
     """Detailed FR3 scoring breakdown (0-100)."""
 

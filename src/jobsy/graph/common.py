@@ -22,10 +22,17 @@ from jobsy.models import Lead, RawArticle
 ArticleFetcher = Callable[[str, int], tuple[list[RawArticle], list[str]]]
 ProgressCallback = Callable[[str], None]
 
+_QUOTA_MARKERS = ("429", "resource_exhausted", "quota exceeded", "rate limit")
+
 
 def canonical_article_url(url: str) -> str:
     """Normalize an article URL for pre-LLM deduplication."""
     return url.strip().rstrip("/")
+
+
+def _is_quota_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return any(marker in msg for marker in _QUOTA_MARKERS)
 
 
 def default_article_fetcher(
@@ -88,16 +95,47 @@ def extract_articles_parallel(
     extractor: StartupExtractorProtocol,
     *,
     max_workers: int = 8,
+    batch_size: int = 10,
     progress_fn: ProgressCallback | None = None,
-) -> tuple[list[Lead], list[str]]:
-    """Extract leads concurrently across articles while preserving article order."""
+) -> tuple[list[Lead], list[str], list[str]]:
+    """Extract leads using batching (when supported) or threads, stopping early on 429 quota.
+
+    Returns (leads, succeeded_canonical_urls, errors).
+    """
     if not articles:
-        return [], []
+        return [], [], []
 
     total = len(articles)
+    leads: list[Lead] = []
+    succeeded_urls: list[str] = []
+    errors: list[str] = []
+
+    batch_fn = getattr(extractor, "extract_batch", None)
+    if callable(batch_fn):
+        processed = 0
+        for start in range(0, total, max(1, batch_size)):
+            chunk = articles[start : start + max(1, batch_size)]
+            try:
+                extracted_items = batch_fn(chunk)
+                for item in extracted_items:
+                    leads.extend(extracted_to_leads(item))
+                for art in chunk:
+                    succeeded_urls.append(canonical_article_url(art.url))
+                processed += len(chunk)
+                if progress_fn:
+                    progress_fn(f"  [discover] extracted {processed}/{total} articles...")
+            except Exception as exc:  # noqa: BLE001
+                if _is_quota_error(exc):
+                    errors.append(
+                        f"LLM quota/rate limit reached at {processed}/{total} articles; "
+                        f"stopping remaining extraction ({exc})"
+                    )
+                    break
+                errors.append(f"Batch extraction failed ({len(chunk)} articles): {exc}")
+        return leads, succeeded_urls, errors
+
     workers = min(max(1, max_workers), total)
     results_by_idx: dict[int, list[Lead]] = {}
-    errors: list[str] = []
 
     if workers == 1:
         for idx, article in enumerate(articles):
@@ -105,7 +143,11 @@ def extract_articles_parallel(
                 extracted = extractor.extract(article)
                 if extracted is not None:
                     results_by_idx[idx] = extracted_to_leads(extracted)
+                succeeded_urls.append(canonical_article_url(article.url))
             except Exception as exc:  # noqa: BLE001
+                if _is_quota_error(exc):
+                    errors.append(f"LLM quota/rate limit reached: {exc}")
+                    break
                 errors.append(f"Extraction failed for {article.url}: {exc}")
             if progress_fn and ((idx + 1) % 5 == 0 or idx + 1 == total):
                 progress_fn(f"  [discover] extracted {idx + 1}/{total} articles...")
@@ -123,15 +165,20 @@ def extract_articles_parallel(
                     extracted = future.result()
                     if extracted is not None:
                         results_by_idx[idx] = extracted_to_leads(extracted)
+                    succeeded_urls.append(canonical_article_url(article.url))
                 except Exception as exc:  # noqa: BLE001
+                    if _is_quota_error(exc):
+                        errors.append(f"LLM quota/rate limit reached: {exc}")
+                        for pending in future_map:
+                            pending.cancel()
+                        break
                     errors.append(f"Extraction failed for {article.url}: {exc}")
                 if progress_fn and (completed % 5 == 0 or completed == total):
                     progress_fn(f"  [discover] extracted {completed}/{total} articles...")
 
-    leads: list[Lead] = []
     for idx in range(total):
         leads.extend(results_by_idx.get(idx, []))
-    return leads, errors
+    return leads, succeeded_urls, errors
 
 
 def discover_and_extract(
@@ -147,7 +194,7 @@ def discover_and_extract(
     article_fetcher: ArticleFetcher | None = None,
     progress_fn: ProgressCallback | None = None,
 ) -> tuple[list[RawArticle], list[Lead], set[str], list[str]]:
-    """Fetch unseen articles, run parallel extraction, and update processed-URL cache."""
+    """Fetch unseen articles, run batched/parallel extraction, and cache ONLY succeeded URLs."""
     if article_fetcher is not None:
         raw_articles, fetch_errors = article_fetcher(scope, lookback_days)
     elif widen_count == 0:
@@ -179,19 +226,15 @@ def discover_and_extract(
         offline=offline_fixture,
         override=extractor_override,
     )
-    extracted_leads, extract_errors = extract_articles_parallel(
+    extracted_leads, succeeded_urls, extract_errors = extract_articles_parallel(
         unseen_articles,
         active_extractor,
         progress_fn=progress_fn,
     )
     corroborated = corroborate_founder_sources(extracted_leads, raw_articles)
 
-    updated_seen = set(seen_article_urls) | {
-        canonical_article_url(article.url) for article in raw_articles
-    }
-    if not offline_fixture and unseen_articles:
-        repo.mark_articles_processed(
-            canonical_article_url(article.url) for article in unseen_articles
-        )
+    updated_seen = set(seen_article_urls) | set(succeeded_urls)
+    if not offline_fixture and succeeded_urls:
+        repo.mark_articles_processed(succeeded_urls)
 
     return raw_articles, corroborated, updated_seen, [*fetch_errors, *extract_errors]

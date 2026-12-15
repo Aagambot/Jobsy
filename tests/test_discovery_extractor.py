@@ -11,7 +11,7 @@ import respx
 from jobsy.discovery.extractor import LLMStartupExtractor, extracted_to_leads
 from jobsy.discovery.rss import fetch_rss_feeds, parse_rss_xml
 from jobsy.discovery.search import corroborate_founder_sources
-from jobsy.models import ExtractedStartup, Lead, RawArticle
+from jobsy.models import ExtractedStartup, ExtractedStartupBatch, Lead, RawArticle
 
 
 def test_parse_rss_filters_non_funding_and_old_articles() -> None:
@@ -79,18 +79,23 @@ def test_corroborate_founder_sources_across_two_publishers() -> None:
 
 
 class _FakeStructuredModel:
-    def __init__(self, payload: ExtractedStartup) -> None:
+    def __init__(self, payload: object) -> None:
         self._payload = payload
 
-    def invoke(self, _messages: object) -> ExtractedStartup:
+    def invoke(self, _messages: object) -> object:
         return self._payload
 
 
 class _FakeChatModel:
-    def __init__(self, payload: ExtractedStartup) -> None:
+    def __init__(
+        self, payload: ExtractedStartup, batch_payload: ExtractedStartupBatch | None = None
+    ) -> None:
         self._payload = payload
+        self._batch_payload = batch_payload
 
-    def with_structured_output(self, _schema: object) -> _FakeStructuredModel:
+    def with_structured_output(self, schema: object) -> _FakeStructuredModel:
+        if schema is ExtractedStartupBatch and self._batch_payload is not None:
+            return _FakeStructuredModel(self._batch_payload)
         return _FakeStructuredModel(self._payload)
 
 
@@ -120,3 +125,50 @@ def test_llm_startup_extractor_and_lead_expansion() -> None:
     leads = extracted_to_leads(extracted)
     assert len(leads) == 2
     assert {lead.founder_name for lead in leads} == {"Rohan Mehta", "Priya Nair"}
+
+
+def test_llm_startup_extractor_batch_hydrates_metadata() -> None:
+    batch_out = ExtractedStartupBatch(
+        items=[
+            ExtractedStartup(
+                company="AlphaAI",
+                domain="alpha.ai",
+                founder_names=["Rohan Mehta"],
+                stage="seed",
+                is_funding_round=True,
+                source_url="https://entrackr.com/alpha",
+            ),
+            ExtractedStartup(
+                company="BetaCloud",
+                domain="beta.io",
+                founder_names=["Neha Rao"],
+                stage="pre-seed",
+                is_funding_round=True,
+                source_url="https://inc42.com/beta",
+            ),
+        ]
+    )
+    extractor = LLMStartupExtractor(
+        _FakeChatModel(batch_out.items[0], batch_payload=batch_out)  # type: ignore[arg-type]
+    )
+    articles = [
+        RawArticle(
+            title="AlphaAI raises seed",
+            url="https://entrackr.com/alpha",
+            source_name="Entrackr",
+            published_at=datetime(2026, 12, 8, tzinfo=UTC),
+            content="AlphaAI raised seed.",
+        ),
+        RawArticle(
+            title="BetaCloud raises pre-seed",
+            url="https://inc42.com/beta",
+            source_name="Inc42",
+            published_at=datetime(2026, 12, 9, tzinfo=UTC),
+            content="BetaCloud raised pre-seed.",
+        ),
+    ]
+    results = extractor.extract_batch(articles)
+    assert len(results) == 2
+    assert results[0].source_name == "Entrackr"
+    assert results[1].source_name == "Inc42"
+    assert str(results[1].funding_date) == "2026-12-09"
