@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Annotated
 
@@ -12,11 +12,21 @@ from rich.table import Table
 
 from jobsy.config import get_settings
 from jobsy.db.repository import LeadRepository
+from jobsy.drafting.drafter import (
+    LLMPersonalizationGenerator,
+    OfflinePersonalizationGenerator,
+    compose_email_draft,
+)
+from jobsy.drafting.validator import validate_email_draft
 from jobsy.enrichment.salesql import build_enrichment_client
 from jobsy.enrichment.service import enrich_leads
 from jobsy.graph.m1_pipeline import run_m1_pipeline
 from jobsy.graph.m2_pipeline import run_m2_pipeline
 from jobsy.graph.m3_pipeline import run_m3_pipeline
+from jobsy.graph.m4_pipeline import run_m4_pipeline
+from jobsy.integrations.gmail import build_gmail_client
+from jobsy.integrations.sheets import build_sheets_sync
+from jobsy.llm.factory import build_chat_model
 
 app = typer.Typer(help="Jobsy — Automated Startup Outreach Pipeline (LangGraph)")
 console = Console()
@@ -106,6 +116,13 @@ def run(
             help="Run SalesQL enrichment (M3) after selection",
         ),
     ] = True,
+    with_draft: Annotated[
+        bool,
+        typer.Option(
+            "--draft/--no-draft",
+            help="Run email drafting, Gmail draft creation, and Sheets sync (M4)",
+        ),
+    ] = True,
     skip_founder_gate: Annotated[
         bool,
         typer.Option(
@@ -122,13 +139,34 @@ def run(
         typer.Option(help="Optional CSV export path after persistence"),
     ] = None,
 ) -> None:
-    """Run Milestone 3 (or M2 with --no-enrich) outreach selection & enrichment."""
+    """Run the outreach pipeline end-to-end (M4 by default, or M2/M3 via flags)."""
     settings = get_settings()
     if skip_founder_gate:
         settings = settings.model_copy(update={"require_two_source_founder": False})
     parsed_date = date.fromisoformat(run_date_str) if run_date_str else None
 
-    if with_enrich:
+    if with_enrich and with_draft:
+        m4_state = run_m4_pipeline(
+            scope=scope,
+            lookback_days=lookback_days,
+            offline_fixture=offline_fixture,
+            fixture_path=fixture_path,
+            run_date=parsed_date,
+            settings=settings,
+        )
+        budget_total = m4_state.budget.total_budget if m4_state.budget else 0
+        console.print(
+            f"[bold green]Run {m4_state.run_id} complete[/bold green] | "
+            f"scope={m4_state.scope} | widen={m4_state.widen_count} | "
+            f"budget={budget_total} | selected={len(m4_state.selected)} | "
+            f"enriched={len(m4_state.enriched_leads)} | "
+            f"drafts={len(m4_state.gmail_draft_ids)} | "
+            f"rejected={len(m4_state.rejected_drafts)} | "
+            f"credits_spent={m4_state.credits_spent_this_run} | "
+            f"sheets_synced={m4_state.sheets_synced}"
+        )
+        errors = m4_state.errors
+    elif with_enrich:
         final_state = run_m3_pipeline(
             scope=scope,
             lookback_days=lookback_days,
@@ -216,6 +254,77 @@ def enrich(
     )
     for err in summary.errors:
         console.print(f"  - [yellow]{err}[/yellow]")
+
+
+@app.command()
+def draft(
+    offline_fixture: Annotated[
+        bool,
+        typer.Option(
+            "--offline-fixture",
+            help="Use deterministic offline drafter instead of live LLM",
+        ),
+    ] = False,
+) -> None:
+    """Draft validated emails, create Gmail drafts, and sync Sheets for enriched leads."""
+    settings = get_settings()
+    repo = LeadRepository(settings.db_path)
+    ready = repo.get_leads_ready_for_drafting()
+    generator = (
+        OfflinePersonalizationGenerator()
+        if offline_fixture
+        else LLMPersonalizationGenerator(build_chat_model(settings))
+    )
+    gmail = build_gmail_client(settings)
+    sheets = build_sheets_sync(settings)
+    attachment = settings.resume_path if settings.resume_path.is_file() else None
+
+    created_count = 0
+    rejected_count = 0
+    for lead in ready:
+        email_draft, source_text = compose_email_draft(
+            lead,
+            settings=settings,
+            generator=generator,
+        )
+        validation = validate_email_draft(
+            email_draft,
+            lead,
+            source_text=source_text,
+            max_words=settings.max_draft_words,
+            require_citations=not offline_fixture,
+        )
+        if not validation.is_valid:
+            rejected_count += 1
+            console.print(
+                f"[yellow]Rejected {lead.company}: {'; '.join(validation.errors)}[/yellow]"
+            )
+            continue
+
+        result = gmail.create_draft(
+            to_email=email_draft.to_email,
+            subject=email_draft.subject,
+            body=email_draft.body,
+            label_name=settings.gmail_draft_label,
+            attachment_path=attachment,
+        )
+        persisted = repo.save_email_draft(
+            email_draft.model_copy(
+                update={
+                    "draft_id": result.draft_id,
+                    "thread_id": result.thread_id,
+                    "drafted_at": datetime.now(),
+                }
+            )
+        )
+        created_count += 1
+        console.print(f"Drafted {persisted.draft_id} -> {lead.company} ({lead.email})")
+
+    counts = sheets.sync_all(repo)
+    console.print(
+        f"[bold green]Drafting complete[/bold green] | "
+        f"created={created_count} | rejected={rejected_count} | synced={counts}"
+    )
 
 
 @app.command()

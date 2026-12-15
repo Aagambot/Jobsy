@@ -58,6 +58,29 @@ class Settings(BaseSettings):
     salesql_daily_limit: int = Field(default=15)
     no_email_cooldown_days: int = Field(default=30)
 
+    google_oauth_client_secrets_path: Path = Field(
+        default_factory=lambda: Path("credentials/client_secret.json")
+    )
+    google_oauth_token_path: Path = Field(default_factory=lambda: Path("credentials/token.json"))
+    gmail_draft_label: str = Field(default="Outreach/Pending")
+    google_sheets_spreadsheet_id: str = Field(default="")
+    drafts_preview_dir: Path = Field(default_factory=lambda: Path("data/drafts"))
+    sheets_export_dir: Path = Field(default_factory=lambda: Path("data/sheets_sync"))
+    max_draft_words: int = Field(default=150)
+    followup_delay_days: int = Field(default=6)
+    google_oauth_client_secrets_path: Path = Field(
+        default_factory=lambda: Path("credentials/client_secret.json")
+    )
+    google_oauth_token_path: Path = Field(
+        default_factory=lambda: Path("credentials/token.json")
+    )
+    gmail_draft_label: str = Field(default="Outreach/Pending")
+    google_sheets_spreadsheet_id: str = Field(default="")
+    drafts_preview_dir: Path = Field(default_factory=lambda: Path("data/drafts"))
+    sheets_export_dir: Path = Field(default_factory=lambda: Path("data/sheets_sync"))
+    max_draft_words: int = Field(default=150)
+    followup_delay_days: int = Field(default=6)
+
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:

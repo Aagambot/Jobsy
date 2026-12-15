@@ -11,6 +11,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from jobsy.models import (
+    EmailDraft,
     Lead,
     LeadStatus,
     ScoreBreakdown,
@@ -54,10 +55,7 @@ class LeadRepository:
                 conn.execute("ALTER TABLE leads ADD COLUMN email TEXT;")
             if "no_email_until" not in cols:
                 conn.execute("ALTER TABLE leads ADD COLUMN no_email_until TEXT;")
-            cols = {
-                row["name"]
-                for row in conn.execute("PRAGMA table_info(leads)").fetchall()
-            }
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info(leads)").fetchall()}
             if "email" not in cols:
                 conn.execute("ALTER TABLE leads ADD COLUMN email TEXT;")
             if "no_email_until" not in cols:
@@ -461,6 +459,82 @@ class LeadRepository:
                 (LeadStatus.SELECTED.value, date_str, limit),
             ).fetchall()
         return [self._row_to_lead(row) for row in rows]
+
+    def get_leads_ready_for_drafting(self, limit: int = 100) -> list[Lead]:
+        """Return enriched leads that have an email and no existing draft in emails."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT l.* FROM leads l
+                WHERE l.status = ?
+                  AND l.email IS NOT NULL AND l.email != ''
+                  AND NOT EXISTS (
+                      SELECT 1 FROM emails e WHERE e.lead_id = l.id
+                  )
+                ORDER BY l.score DESC, l.funding_date DESC, l.id ASC
+                LIMIT ?
+                """,
+                (LeadStatus.SELECTED.value, limit),
+            ).fetchall()
+        return [self._row_to_lead(row) for row in rows]
+
+    def save_email_draft(self, draft: EmailDraft) -> EmailDraft:
+        """Persist a Gmail draft record and mark the lead status as drafted."""
+        drafted_iso = (draft.drafted_at or datetime.now()).isoformat(timespec="seconds")
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO emails (
+                    lead_id, draft_id, thread_id, subject, body, drafted_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    draft.lead_id,
+                    draft.draft_id,
+                    draft.thread_id,
+                    draft.subject,
+                    draft.body,
+                    drafted_iso,
+                ),
+            )
+            conn.execute(
+                """
+                UPDATE leads
+                SET status = ?, updated_at = datetime('now')
+                WHERE id = ?
+                """,
+                (LeadStatus.DRAFTED.value, draft.lead_id),
+            )
+            row = conn.execute(
+                "SELECT * FROM emails WHERE id = ?",
+                (cursor.lastrowid,),
+            ).fetchone()
+        return EmailDraft(
+            id=row["id"],
+            lead_id=row["lead_id"],
+            to_email=draft.to_email,
+            subject=row["subject"],
+            body=row["body"],
+            personalized_observation=draft.personalized_observation,
+            relevant_project=draft.relevant_project,
+            cited_quotes=draft.cited_quotes,
+            ungrounded_claims=draft.ungrounded_claims,
+            draft_id=row["draft_id"],
+            thread_id=row["thread_id"],
+            drafted_at=datetime.fromisoformat(row["drafted_at"]) if row["drafted_at"] else None,
+        )
+
+    def list_credit_ledger(self) -> list[dict[str, object]]:
+        """Return all credit_ledger rows ordered chronologically."""
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM credit_ledger ORDER BY id ASC").fetchall()
+        return [dict(row) for row in rows]
+
+    def list_emails(self) -> list[dict[str, object]]:
+        """Return all persisted email tracking rows."""
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM emails ORDER BY id ASC").fetchall()
+        return [dict(row) for row in rows]
 
     def record_run_log(
         self,

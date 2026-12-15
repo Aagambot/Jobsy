@@ -262,3 +262,56 @@ class M3GraphState(M2GraphState):
     no_email_leads: list[Lead] = Field(default_factory=list)
     held_unverified_leads: list[Lead] = Field(default_factory=list)
     credits_spent_this_run: int = 0
+
+
+class DraftPersonalization(BaseModel):
+    """LLM-generated personalized observation constrained to cited source facts."""
+
+    personalized_observation: str = Field(
+        description="1-2 concise sentences about the startup grounded strictly in source text."
+    )
+    cited_quotes: list[str] = Field(
+        default_factory=list,
+        description="Short verbatim phrases from the source text backing every claim.",
+    )
+    ungrounded_claims: list[str] = Field(
+        default_factory=list,
+        description="Any claims that could not be verified from the source text (must be empty).",
+    )
+
+
+class DraftValidationResult(BaseModel):
+    """Deterministic validation result for FR7 email drafts."""
+
+    is_valid: bool
+    word_count: int
+    errors: list[str] = Field(default_factory=list)
+
+
+class EmailDraft(BaseModel):
+    """Persisted outreach email draft and lifecycle metadata."""
+
+    id: int | None = None
+    lead_id: int
+    to_email: str
+    subject: str
+    body: str
+    personalized_observation: str = ""
+    relevant_project: str = ""
+    cited_quotes: list[str] = Field(default_factory=list)
+    ungrounded_claims: list[str] = Field(default_factory=list)
+    draft_id: str | None = None
+    thread_id: str | None = None
+    drafted_at: datetime | None = None
+    sent_at: datetime | None = None
+    followup_due: date | None = None
+    replied_at: datetime | None = None
+
+
+class M4GraphState(M3GraphState):
+    """LangGraph state schema for Milestone 4 (Drafting + Gmail Drafts + Sheets Sync)."""
+
+    drafted_emails: list[EmailDraft] = Field(default_factory=list)
+    rejected_drafts: list[str] = Field(default_factory=list)
+    gmail_draft_ids: list[str] = Field(default_factory=list)
+    sheets_synced: bool = False
