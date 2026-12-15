@@ -1,0 +1,205 @@
+"""Domain models and LangGraph state definitions for Jobsy."""
+
+from __future__ import annotations
+
+import re
+from datetime import date, datetime
+from enum import StrEnum
+from typing import Annotated, Any
+from urllib.parse import urlparse
+
+from pydantic import BaseModel, Field, field_validator
+
+
+class LeadStatus(StrEnum):
+    """Lifecycle states for a discovered startup lead (PRD Section 8)."""
+
+    NEW = "new"
+    QUEUED = "queued"
+    SELECTED = "selected"
+    NO_EMAIL = "no_email"
+    DRAFTED = "drafted"
+    SENT = "sent"
+    REPLIED = "replied"
+    BOUNCED = "bounced"
+    CLOSED = "closed"
+    SKIPPED = "skipped"
+
+
+class FundingStage(StrEnum):
+    """Normalized funding stage categories."""
+
+    PRE_SEED = "pre-seed"
+    SEED = "seed"
+    SERIES_A = "series a"
+    SERIES_B_PLUS = "series b+"
+    UNKNOWN = "unknown"
+
+
+def normalize_domain(raw_domain: str | None) -> str:
+    """Normalize a company URL or domain to bare lowercase hostname without www."""
+    if not raw_domain:
+        return ""
+    value = raw_domain.strip().lower()
+    if "://" in value:
+        parsed = urlparse(value)
+        value = parsed.netloc or parsed.path
+    else:
+        value = value.split("/")[0]
+    value = value.split(":")[0].strip()
+    if value.startswith("www."):
+        value = value[4:]
+    return value
+
+
+def normalize_founder_name(name: str | None) -> str:
+    """Normalize a founder name for pre-enrichment deduplication."""
+    if not name:
+        return ""
+    cleaned = re.sub(r"[^a-z0-9\s]", " ", name.lower())
+    return " ".join(cleaned.split())
+
+
+def normalize_linkedin_url(url: str | None) -> str | None:
+    """Normalize LinkedIn profile URLs for consistent dedupe comparison."""
+    if not url:
+        return None
+    cleaned = url.strip().lower().rstrip("/")
+    if not cleaned:
+        return None
+    if "://" in cleaned:
+        parsed = urlparse(cleaned)
+        path = parsed.path.rstrip("/")
+        return f"https://www.linkedin.com{path}" if "linkedin.com" in parsed.netloc else cleaned
+    return cleaned
+
+
+class RawArticle(BaseModel):
+    """Unparsed funding news item returned by RSS or search discovery."""
+
+    title: str
+    url: str
+    source_name: str
+    published_at: datetime | None = None
+    content: str = ""
+
+
+class ExtractedStartup(BaseModel):
+    """Structured startup funding extraction produced by the LLM (FR1)."""
+
+    company: str = Field(description="Startup brand/company name")
+    domain: str = Field(default="", description="Primary company website domain, e.g. acme.ai")
+    founder_names: list[str] = Field(
+        default_factory=list,
+        description="Named founders or co-founders explicitly mentioned in the article",
+    )
+    founder_linkedin_urls: list[str] = Field(
+        default_factory=list,
+        description="Founder LinkedIn URLs if explicitly present in the article",
+    )
+    location: str = Field(
+        default="",
+        description="Headquarters city/state/country, e.g. 'Mumbai, Maharashtra, India'",
+    )
+    stage: str = Field(
+        default="unknown",
+        description="Funding stage: pre-seed, seed, series a, series b+, or unknown",
+    )
+    funding_date: date | None = Field(
+        default=None,
+        description="Funding announcement date (YYYY-MM-DD) if stated",
+    )
+    summary: str = Field(
+        default="",
+        description="Concise factual summary of what the startup builds and the funding round",
+    )
+    is_funding_round: bool = Field(
+        default=True,
+        description="True if the article announces or covers a startup funding round",
+    )
+    source_url: str = Field(default="", description="Canonical URL of the source article")
+    source_name: str = Field(default="", description="Publisher name, e.g. Entrackr, Inc42")
+
+    @field_validator("domain", mode="before")
+    @classmethod
+    def _clean_domain(cls, value: Any) -> str:
+        return normalize_domain(str(value) if value is not None else "")
+
+
+class ScoreBreakdown(BaseModel):
+    """Detailed FR3 scoring breakdown (0-100)."""
+
+    location: int = 0
+    recency: int = 0
+    stage_fit: int = 0
+    skill_fit: int = 0
+    founder_identifiable: int = 0
+    total: int = 0
+    matched_keywords: list[str] = Field(default_factory=list)
+    reasons: list[str] = Field(default_factory=list)
+
+
+class Lead(BaseModel):
+    """Persisted startup + founder outreach lead."""
+
+    id: int | None = None
+    company: str
+    domain: str
+    founder_name: str
+    normalized_founder_name: str = ""
+    founder_linkedin_url: str | None = None
+    location: str = ""
+    stage: str = FundingStage.UNKNOWN.value
+    funding_date: date | None = None
+    summary: str = ""
+    source_url: str = ""
+    sources: list[str] = Field(default_factory=list)
+    founder_source_count: int = 1
+    score: int = 0
+    score_breakdown: ScoreBreakdown = Field(default_factory=ScoreBreakdown)
+    status: LeadStatus = LeadStatus.NEW
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+    @field_validator("domain", mode="before")
+    @classmethod
+    def _norm_domain(cls, value: Any) -> str:
+        return normalize_domain(str(value) if value is not None else "")
+
+    @field_validator("founder_linkedin_url", mode="before")
+    @classmethod
+    def _norm_linkedin(cls, value: Any) -> str | None:
+        return normalize_linkedin_url(str(value) if value is not None else None)
+
+    def model_post_init(self, __context: Any) -> None:
+        if not self.normalized_founder_name:
+            self.normalized_founder_name = normalize_founder_name(self.founder_name)
+        if self.source_url and self.source_url not in self.sources:
+            self.sources = [self.source_url, *self.sources]
+
+
+def _append_errors(existing: list[str], new_items: list[str]) -> list[str]:
+    return [*existing, *new_items]
+
+
+class OutreachState(dict):
+    """Typed dictionary wrapper kept flexible for LangGraph M1->M4 state keys."""
+
+
+class M1GraphState(BaseModel):
+    """LangGraph state schema for Milestone 1 (Discovery -> Dedupe -> Score -> Persist)."""
+
+    run_id: str = ""
+    run_date: date = Field(default_factory=date.today)
+    scope: str = "mumbai"
+    lookback_days: int = 30
+    offline_fixture: bool = False
+    credits_left: int = 50
+    known_dedupe_keys: set[str] = Field(default_factory=set)
+    raw_articles: list[RawArticle] = Field(default_factory=list)
+    extracted_leads: list[Lead] = Field(default_factory=list)
+    deduped_leads: list[Lead] = Field(default_factory=list)
+    scored_leads: list[Lead] = Field(default_factory=list)
+    persisted_count: int = 0
+    skipped_duplicates: int = 0
+    errors: Annotated[list[str], _append_errors] = Field(default_factory=list)

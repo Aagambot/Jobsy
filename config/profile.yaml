@@ -1,0 +1,28 @@
+candidate:
+  name: "Aagam"
+  degree: "B.Tech in Artificial Intelligence and Data Science"
+  college: "Dwarkadas J. Sanghvi College of Engineering (DJSCE)"
+  location: "Mumbai"
+  target_roles:
+    - "AI Engineering Intern"
+    - "Backend Engineering Intern"
+    - "Cloud / ML Systems Intern"
+    - "Founding / Junior AI & Backend Engineer"
+  skills:
+    - "Python"
+    - "FastAPI"
+    - "LangGraph"
+    - "LLMs & RAG"
+    - "PostgreSQL / SQLite"
+    - "Docker"
+    - "AWS / GCP"
+  projects:
+    - name: "Multi-Agent LangGraph Pipeline"
+      tags: ["ai", "llm", "agents", "langgraph", "python", "backend"]
+      summary: "Built stateful LLM workflows with structured extraction, SQLite checkpointing, and deterministic validation."
+    - name: "Cloud-Native Backend Service"
+      tags: ["backend", "cloud", "fastapi", "api", "docker", "data"]
+      summary: "Designed async Python APIs with background job queues, caching, and automated observability."
+    - name: "Applied Data & ML Pipeline"
+      tags: ["data", "ml", "ai", "analytics", "python"]
+      summary: "Implemented end-to-end ingestion, feature scoring, and evaluation loops on real-world noisy text."

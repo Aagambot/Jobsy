@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+*.egg-info/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+credentials/
+token.json
+*.pem
+*.key
+
+# Local Databases, Outputs & Assets
+data/
+*.db
+*.sqlite
+*.sqlite3
+*.csv
+exports/
+assets/*.pdf

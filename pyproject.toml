@@ -1,0 +1,51 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "jobsy"
+version = "0.1.0"
+description = "Automated startup outreach pipeline built with LangGraph"
+readme = "PRD Automated Startup Outreach Pipeline (LangGraph).md"
+requires-python = ">=3.12"
+dependencies = [
+    "beautifulsoup4>=4.12.3",
+    "feedparser>=6.0.11",
+    "httpx>=0.28.0",
+    "langchain-anthropic>=0.3.0",
+    "langchain-core>=0.3.40",
+    "langchain-google-genai>=2.1.0",
+    "langchain-openai>=0.3.0",
+    "langgraph>=0.3.0",
+    "langgraph-checkpoint-sqlite>=2.0.6",
+    "pydantic>=2.10.0",
+    "pydantic-settings>=2.7.0",
+    "pyyaml>=6.0.2",
+    "rich>=13.9.0",
+    "typer>=0.15.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+    "respx>=0.22.0",
+    "ruff>=0.9.0",
+]
+
+[project.scripts]
+jobsy = "jobsy.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/jobsy"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<rss version="2.0">
+  <channel>
+    <title>Startup Funding Fixture Feed</title>
+    <link>https://example.in/feed</link>
+    <description>Sample RSS feed for offline M1 tests</description>
+    <item>
+      <title>KalaAI raises $2.5M seed round to build enterprise LLM agents</title>
+      <link>https://entrackr.com/2026/12/kalaai-raises-seed-round/</link>
+      <pubDate>Tue, 08 Dec 2026 10:00:00 GMT</pubDate>
+      <description><![CDATA[Mumbai-based AI and cloud backend startup KalaAI (kalaai.in), founded by Rohan Mehta and Priya Nair, has raised $2.5M in seed funding to scale its LLM data infrastructure and backend APIs.]]></description>
+    </item>
+    <item>
+      <title>PuneFlow secures $1.2M pre-seed funding for cloud workflow automation</title>
+      <link>https://inc42.com/buzz/puneflow-secures-pre-seed-funding/</link>
+      <pubDate>Fri, 11 Dec 2026 09:30:00 GMT</pubDate>
+      <description><![CDATA[PuneFlow (puneflow.io), headquartered in Pune, Maharashtra and founded by Siddharth Kulkarni, raised $1.2M pre-seed to expand its cloud automation and backend developer tools.]]></description>
+    </item>
+    <item>
+      <title>FreshBite bags $4M Series A to expand quick-commerce grocery hubs</title>
+      <link>https://yourstory.com/2026/12/freshbite-bags-series-a</link>
+      <pubDate>Sat, 05 Dec 2026 12:00:00 GMT</pubDate>
+      <description><![CDATA[Bengaluru consumer delivery brand FreshBite (freshbite.in), founded by Ananya Rao, raised Series A funding for dark-store logistics across India.]]></description>
+    </item>
+    <item>
+      <title>Weekly SaaS founder opinion column on hiring trends</title>
+      <link>https://inc42.com/features/weekly-founder-column/</link>
+      <pubDate>Sun, 13 Dec 2026 08:00:00 GMT</pubDate>
+      <description><![CDATA[An editorial overview on leadership culture in Indian tech startups.]]></description>
+    </item>
+  </channel>
+</rss>

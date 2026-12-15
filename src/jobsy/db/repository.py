@@ -1,0 +1,348 @@
+"""SQLite repository for leads, deduplication keys, credit ledger, and run logs."""
+
+from __future__ import annotations
+
+import csv
+import json
+import sqlite3
+from datetime import date, datetime
+from pathlib import Path
+
+from jobsy.models import (
+    Lead,
+    LeadStatus,
+    ScoreBreakdown,
+    normalize_domain,
+    normalize_founder_name,
+    normalize_linkedin_url,
+)
+
+_SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
+
+
+class LeadRepository:
+    """Transactional SQLite store implementing PRD Section 8 and FR2 deduplication."""
+
+    def __init__(self, db_path: Path | str) -> None:
+        self.db_path = Path(db_path)
+        if str(self.db_path) != ":memory:":
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_schema()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON;")
+        return conn
+
+    def _init_schema(self) -> None:
+        schema_sql = _SCHEMA_PATH.read_text(encoding="utf-8")
+        with self._connect() as conn:
+            conn.executescript(schema_sql)
+
+    @staticmethod
+    def make_name_key(domain: str, founder_name: str) -> str:
+        """Build canonical pre-enrichment dedupe key."""
+        return f"name::{normalize_domain(domain)}::{normalize_founder_name(founder_name)}"
+
+    @staticmethod
+    def make_linkedin_key(domain: str, linkedin_url: str | None) -> str | None:
+        """Build canonical LinkedIn dedupe key when URL is present."""
+        norm_url = normalize_linkedin_url(linkedin_url)
+        if not norm_url:
+            return None
+        return f"li::{normalize_domain(domain)}::{norm_url}"
+
+    def get_dedupe_keys(self) -> set[str]:
+        """Return all known dedupe keys from persisted leads."""
+        keys: set[str] = set()
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT domain, normalized_founder_name, founder_linkedin_url FROM leads"
+            ).fetchall()
+        for row in rows:
+            keys.add(f"name::{row['domain']}::{row['normalized_founder_name']}")
+            if row["founder_linkedin_url"]:
+                keys.add(f"li::{row['domain']}::{row['founder_linkedin_url']}")
+        return keys
+
+    def is_duplicate(
+        self,
+        domain: str,
+        founder_name: str,
+        founder_linkedin_url: str | None = None,
+    ) -> bool:
+        """Check whether a lead matches existing (domain, founder) or (domain, linkedin)."""
+        norm_domain = normalize_domain(domain)
+        norm_name = normalize_founder_name(founder_name)
+        norm_li = normalize_linkedin_url(founder_linkedin_url)
+
+        with self._connect() as conn:
+            if norm_li:
+                row = conn.execute(
+                    """
+                    SELECT id FROM leads
+                    WHERE domain = ? AND (normalized_founder_name = ? OR founder_linkedin_url = ?)
+                    LIMIT 1
+                    """,
+                    (norm_domain, norm_name, norm_li),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT id FROM leads
+                    WHERE domain = ? AND normalized_founder_name = ?
+                    LIMIT 1
+                    """,
+                    (norm_domain, norm_name),
+                ).fetchone()
+        return row is not None
+
+    def upsert_lead(self, lead: Lead) -> tuple[Lead, bool]:
+        """Insert a new lead or merge sources/LinkedIn URL if already present.
+
+        Returns (saved_lead, created_new).
+        """
+        norm_domain = normalize_domain(lead.domain)
+        norm_name = normalize_founder_name(lead.founder_name)
+        norm_li = normalize_linkedin_url(lead.founder_linkedin_url)
+
+        with self._connect() as conn:
+            existing = None
+            if norm_li:
+                existing = conn.execute(
+                    """
+                    SELECT * FROM leads
+                    WHERE domain = ? AND (founder_linkedin_url = ? OR normalized_founder_name = ?)
+                    LIMIT 1
+                    """,
+                    (norm_domain, norm_li, norm_name),
+                ).fetchone()
+            else:
+                existing = conn.execute(
+                    """
+                    SELECT * FROM leads
+                    WHERE domain = ? AND normalized_founder_name = ?
+                    LIMIT 1
+                    """,
+                    (norm_domain, norm_name),
+                ).fetchone()
+
+            if existing is not None:
+                existing_sources: list[str] = json.loads(existing["sources_json"] or "[]")
+                merged_sources = list(dict.fromkeys([*existing_sources, *lead.sources]))
+                merged_li = existing["founder_linkedin_url"] or norm_li
+                source_count = max(existing["founder_source_count"], len(merged_sources))
+                best_score = max(existing["score"], lead.score)
+                breakdown_json = (
+                    lead.score_breakdown.model_dump_json()
+                    if lead.score >= existing["score"]
+                    else existing["score_breakdown_json"]
+                )
+                conn.execute(
+                    """
+                    UPDATE leads
+                    SET founder_linkedin_url = ?,
+                        sources_json = ?,
+                        founder_source_count = ?,
+                        score = ?,
+                        score_breakdown_json = ?,
+                        updated_at = datetime('now')
+                    WHERE id = ?
+                    """,
+                    (
+                        merged_li,
+                        json.dumps(merged_sources),
+                        source_count,
+                        best_score,
+                        breakdown_json,
+                        existing["id"],
+                    ),
+                )
+                row = conn.execute(
+                    "SELECT * FROM leads WHERE id = ?",
+                    (existing["id"],),
+                ).fetchone()
+                return self._row_to_lead(row), False
+
+            sources = list(dict.fromkeys(lead.sources))
+            source_count = max(lead.founder_source_count, len(sources) or 1)
+            cursor = conn.execute(
+                """
+                INSERT INTO leads (
+                    company, domain, founder_name, normalized_founder_name,
+                    founder_linkedin_url, location, stage, funding_date, summary,
+                    source_url, sources_json, founder_source_count,
+                    score, score_breakdown_json, status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    lead.company,
+                    norm_domain,
+                    lead.founder_name,
+                    norm_name,
+                    norm_li,
+                    lead.location,
+                    lead.stage,
+                    lead.funding_date.isoformat() if lead.funding_date else None,
+                    lead.summary,
+                    lead.source_url,
+                    json.dumps(sources),
+                    source_count,
+                    lead.score,
+                    lead.score_breakdown.model_dump_json(),
+                    lead.status.value,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM leads WHERE id = ?",
+                (cursor.lastrowid,),
+            ).fetchone()
+            return self._row_to_lead(row), True
+
+    def list_leads(
+        self,
+        min_score: int | None = None,
+        status: LeadStatus | None = None,
+        limit: int = 100,
+    ) -> list[Lead]:
+        """Query leads sorted by score descending, then funding_date descending."""
+        clauses: list[str] = []
+        params: list[object] = []
+        if min_score is not None:
+            clauses.append("score >= ?")
+            params.append(min_score)
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(status.value)
+
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"""
+            SELECT * FROM leads
+            {where_sql}
+            ORDER BY score DESC, funding_date DESC, id DESC
+            LIMIT ?
+        """
+        params.append(limit)
+        with self._connect() as conn:
+            rows = conn.execute(sql, tuple(params)).fetchall()
+        return [self._row_to_lead(row) for row in rows]
+
+    def get_credits_used_this_month(self, ref_date: date | None = None) -> int:
+        """Count SalesQL credits consumed in the current calendar month."""
+        target = ref_date or date.today()
+        prefix = target.strftime("%Y-%m")
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT COALESCE(SUM(credits_used), 0) AS total
+                FROM credit_ledger
+                WHERE substr(date, 1, 7) = ?
+                """,
+                (prefix,),
+            ).fetchone()
+        return int(row["total"] if row else 0)
+
+    def record_run_log(
+        self,
+        run_id: str,
+        run_date: date,
+        scope: str,
+        discovered_count: int,
+        deduped_count: int,
+        good_leads_count: int,
+        errors: list[str],
+    ) -> None:
+        """Persist an auditable summary of a pipeline execution."""
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO run_logs (
+                    run_id, run_date, scope, discovered_count,
+                    deduped_count, good_leads_count, errors_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(run_id) DO UPDATE SET
+                    discovered_count = excluded.discovered_count,
+                    deduped_count = excluded.deduped_count,
+                    good_leads_count = excluded.good_leads_count,
+                    errors_json = excluded.errors_json
+                """,
+                (
+                    run_id,
+                    run_date.isoformat(),
+                    scope,
+                    discovered_count,
+                    deduped_count,
+                    good_leads_count,
+                    json.dumps(errors),
+                ),
+            )
+
+    def export_leads_csv(self, output_path: Path) -> int:
+        """Export all persisted leads to a CSV file (offline fallback for Sheets)."""
+        leads = self.list_leads(limit=10_000)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        fieldnames = [
+            "id",
+            "company",
+            "domain",
+            "founder_name",
+            "founder_linkedin_url",
+            "location",
+            "stage",
+            "funding_date",
+            "score",
+            "status",
+            "founder_source_count",
+            "source_url",
+            "summary",
+        ]
+        with output_path.open("w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=fieldnames)
+            writer.writeheader()
+            for lead in leads:
+                writer.writerow(
+                    {
+                        "id": lead.id,
+                        "company": lead.company,
+                        "domain": lead.domain,
+                        "founder_name": lead.founder_name,
+                        "founder_linkedin_url": lead.founder_linkedin_url or "",
+                        "location": lead.location,
+                        "stage": lead.stage,
+                        "funding_date": lead.funding_date.isoformat() if lead.funding_date else "",
+                        "score": lead.score,
+                        "status": lead.status.value,
+                        "founder_source_count": lead.founder_source_count,
+                        "source_url": lead.source_url,
+                        "summary": lead.summary,
+                    }
+                )
+        return len(leads)
+
+    @staticmethod
+    def _row_to_lead(row: sqlite3.Row) -> Lead:
+        funding_dt = date.fromisoformat(row["funding_date"]) if row["funding_date"] else None
+        breakdown_raw = json.loads(row["score_breakdown_json"] or "{}")
+        breakdown = ScoreBreakdown(**breakdown_raw) if breakdown_raw else ScoreBreakdown()
+        sources = json.loads(row["sources_json"] or "[]")
+        return Lead(
+            id=row["id"],
+            company=row["company"],
+            domain=row["domain"],
+            founder_name=row["founder_name"],
+            normalized_founder_name=row["normalized_founder_name"],
+            founder_linkedin_url=row["founder_linkedin_url"],
+            location=row["location"],
+            stage=row["stage"],
+            funding_date=funding_dt,
+            summary=row["summary"],
+            source_url=row["source_url"],
+            sources=sources,
+            founder_source_count=row["founder_source_count"],
+            score=row["score"],
+            score_breakdown=breakdown,
+            status=LeadStatus(row["status"]),
+            created_at=datetime.fromisoformat(row["created_at"]) if row["created_at"] else None,
+            updated_at=datetime.fromisoformat(row["updated_at"]) if row["updated_at"] else None,
+        )

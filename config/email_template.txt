@@ -1,0 +1,14 @@
+Subject: Quick note on {company}'s {stage} round — AI/Backend intern from DJSCE Mumbai
+
+Hi {founder_first_name},
+
+Congrats on {company}'s recent {stage} announcement!
+
+{personalized_observation}
+
+I'm Aagam, a final-year B.Tech (AI & Data Science) student at DJSCE, Mumbai. {relevant_project_line}
+
+Would love to contribute as an AI/backend/cloud intern or junior engineer. My resume is attached—open to a brief 10-minute chat this week if you're hiring?
+
+Best,
+Aagam

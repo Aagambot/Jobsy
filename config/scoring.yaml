@@ -1,0 +1,39 @@
+good_lead_threshold: 70
+
+weights:
+  location:
+    mumbai: 30
+    maharashtra: 20
+    india: 10
+    other: 0
+  recency:
+    days_30: 20
+    days_90: 12
+    days_180: 5
+    older: 0
+  stage_fit:
+    matching_stages:
+      - "pre-seed"
+      - "seed"
+      - "series a"
+    points: 15
+  skill_fit:
+    max_points: 25
+    keywords:
+      ai: 8
+      llm: 7
+      "machine learning": 7
+      ml: 6
+      data: 6
+      analytics: 5
+      backend: 6
+      api: 5
+      cloud: 6
+      saas: 4
+      automation: 5
+      infrastructure: 5
+      devtools: 5
+      fintech: 3
+      healthtech: 3
+  founder_identifiable:
+    points: 10

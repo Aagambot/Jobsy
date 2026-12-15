@@ -1,0 +1,69 @@
+"""Application settings and YAML configuration loaders."""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+import yaml
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def _default_project_root() -> Path:
+    return Path(__file__).resolve().parents[2]
+
+
+class Settings(BaseSettings):
+    """Environment-driven settings for Jobsy."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    llm_provider: str = Field(default="gemini")
+    llm_model: str = Field(default="gemini-2.5-flash")
+    llm_temperature: float = Field(default=0.0)
+
+    google_api_key: str = Field(default="")
+    openai_api_key: str = Field(default="")
+    anthropic_api_key: str = Field(default="")
+    tavily_api_key: str = Field(default="")
+
+    langchain_tracing_v2: bool = Field(default=False)
+    langchain_api_key: str = Field(default="")
+    langchain_project: str = Field(default="jobsy-outreach")
+
+    db_path: Path = Field(default=Path("data/jobsy.db"))
+    checkpoint_db_path: Path = Field(default=Path("data/checkpoints.db"))
+    resume_path: Path = Field(default=Path("assets/Aagam_Resume.pdf"))
+    config_dir: Path = Field(default_factory=lambda: _default_project_root() / "config")
+
+    discovery_lookback_days: int = Field(default=30)
+    require_two_source_founder: bool = Field(default=True)
+    dry_run: bool = Field(default=True)
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return cached settings instance."""
+    return Settings()
+
+
+def load_scoring_config(config_dir: Path | None = None) -> dict[str, Any]:
+    """Load scoring thresholds and weights from config/scoring.yaml."""
+    base = config_dir or get_settings().config_dir
+    path = base / "scoring.yaml"
+    with path.open("r", encoding="utf-8") as f:
+        return yaml.safe_load(f)
+
+
+def load_profile_config(config_dir: Path | None = None) -> dict[str, Any]:
+    """Load candidate profile and project blurbs from config/profile.yaml."""
+    base = config_dir or get_settings().config_dir
+    path = base / "profile.yaml"
+    with path.open("r", encoding="utf-8") as f:
+        return yaml.safe_load(f)
