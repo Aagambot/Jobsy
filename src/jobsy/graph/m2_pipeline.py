@@ -140,11 +140,14 @@ def build_m2_graph(
             if key not in combined_by_key:
                 combined_by_key[key] = lead
 
+        excluded = repo.get_contacted_domains() if cfg.one_lead_per_company else set()
         selected, remaining_backlog = select_leads_with_backlog(
             list(combined_by_key.values()),
             state.budget,
             good_threshold=good_threshold,
             reserve_min_score=cfg.reserve_min_score,
+            excluded_domains=excluded,
+            one_per_domain=cfg.one_lead_per_company,
         )
         return {
             "selected": selected,

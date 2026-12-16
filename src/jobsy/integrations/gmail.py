@@ -17,6 +17,7 @@ from jobsy.config import Settings
 GMAIL_SCOPES = [
     "https://www.googleapis.com/auth/gmail.compose",
     "https://www.googleapis.com/auth/gmail.readonly",
+    "https://www.googleapis.com/auth/gmail.modify",
 ]
 
 
@@ -104,6 +105,8 @@ def _load_google_credentials(
     creds = None
     if token_path.exists():
         creds = Credentials.from_authorized_user_file(str(token_path), scopes)
+        if creds and not set(scopes).issubset(set(creds.scopes or [])):
+            creds = None
     if not creds or not creds.valid:
         if creds and creds.expired and creds.refresh_token:
             creds.refresh(Request())
@@ -195,13 +198,17 @@ class GoogleGmailClient:
         msg_id = msg_obj.get("id")
         created_thread_id = msg_obj.get("threadId") or thread_id
 
-        label_id = self.ensure_label(label_name)
-        if msg_id and label_id:
-            self._service.users().messages().modify(
-                userId="me",
-                id=msg_id,
-                body={"addLabelIds": [label_id]},
-            ).execute()
+        label_id: str | None = None
+        try:
+            label_id = self.ensure_label(label_name)
+            if msg_id and label_id:
+                self._service.users().messages().modify(
+                    userId="me",
+                    id=msg_id,
+                    body={"addLabelIds": [label_id]},
+                ).execute()
+        except Exception:  # noqa: BLE001
+            label_id = None
 
         return GmailDraftResult(
             draft_id=draft_id,

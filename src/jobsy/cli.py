@@ -280,7 +280,7 @@ def draft(
     """Draft validated emails, create Gmail drafts, and sync Sheets for enriched leads."""
     settings = get_settings()
     repo = LeadRepository(settings.db_path)
-    ready = repo.get_leads_ready_for_drafting()
+    ready = repo.get_leads_ready_for_drafting(one_per_domain=settings.one_lead_per_company)
     generator = (
         OfflinePersonalizationGenerator()
         if offline_fixture

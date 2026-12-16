@@ -44,6 +44,7 @@ class Settings(BaseSettings):
 
     discovery_lookback_days: int = Field(default=30)
     require_two_source_founder: bool = Field(default=True)
+    one_lead_per_company: bool = Field(default=True)
     dry_run: bool = Field(default=True)
 
     daily_cap: int = Field(default=15)

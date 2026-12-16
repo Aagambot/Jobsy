@@ -18,7 +18,12 @@ from jobsy.drafting.drafter import (
 from jobsy.drafting.validator import validate_email_draft
 from jobsy.enrichment.salesql import MockSalesQLClient
 from jobsy.graph.m4_pipeline import run_m4_pipeline
-from jobsy.integrations.gmail import GoogleGmailClient, MockGmailClient, build_mime_message
+from jobsy.integrations.gmail import (
+    GMAIL_SCOPES,
+    GoogleGmailClient,
+    MockGmailClient,
+    build_mime_message,
+)
 from jobsy.integrations.sheets import LocalCSVSheetsSync
 from jobsy.models import DraftPersonalization, EmailDraft, Lead, LeadStatus, RawArticle
 
@@ -268,3 +273,61 @@ def test_m4_pipeline_end_to_end_and_rejection(tmp_path: Path) -> None:
     assert len(bad_run.rejected_drafts) == 1
     assert len(bad_run.gmail_draft_ids) == 0
     assert bad_gmail.created_drafts == []
+
+
+def test_gmail_scopes_include_modify_and_label_403_does_not_lose_draft() -> None:
+    assert "https://www.googleapis.com/auth/gmail.modify" in GMAIL_SCOPES
+
+    service = MagicMock()
+    users = service.users.return_value
+    users.drafts.return_value.create.return_value.execute.return_value = {
+        "id": "DRF_OK",
+        "message": {"id": "MSG_OK", "threadId": "THR_OK"},
+    }
+    users.labels.return_value.list.return_value.execute.side_effect = RuntimeError("403 Forbidden")
+
+    client = GoogleGmailClient(service)
+    res = client.create_draft(
+        to_email="rohan@kalaai.in",
+        subject="Quick note",
+        body="Hi Rohan",
+        label_name="Outreach/Pending",
+    )
+    assert res.draft_id == "DRF_OK"
+    assert res.label_id is None
+
+
+def test_one_per_domain_limits_multi_founder_company_to_single_outreach(tmp_path: Path) -> None:
+    cfg = _make_settings(tmp_path, one_lead_per_company=True)
+    repo = LeadRepository(cfg.db_path)
+
+    for idx, name in enumerate(["Vaibhav Tambe", "Pulak Jain", "Sachin Gupta"]):
+        repo.upsert_lead(
+            Lead(
+                company="TBX",
+                domain="tbx.in",
+                founder_name=name,
+                email=f"f{idx}@tbx.in",
+                stage="seed",
+                summary="TBX builds AI backend tools.",
+                score=85,
+                status=LeadStatus.SELECTED,
+            )
+        )
+
+    ready = repo.get_leads_ready_for_drafting(one_per_domain=True)
+    assert len(ready) == 1
+    assert ready[0].founder_name == "Vaibhav Tambe"
+
+    # Once drafted, subsequent calls must return 0 ready leads for tbx.in
+    repo.save_email_draft(
+        EmailDraft(
+            lead_id=ready[0].id or 1,
+            to_email=ready[0].email or "",
+            subject="Hi",
+            body="Body",
+            draft_id="d-1",
+            thread_id="t-1",
+        )
+    )
+    assert repo.get_leads_ready_for_drafting(one_per_domain=True) == []

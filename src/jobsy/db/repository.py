@@ -473,8 +473,25 @@ class LeadRepository:
             ).fetchall()
         return [self._row_to_lead(row) for row in rows]
 
-    def get_leads_ready_for_drafting(self, limit: int = 100) -> list[Lead]:
-        """Return enriched leads that have an email and no existing draft in emails."""
+    def get_contacted_domains(self) -> set[str]:
+        """Return domains that already have an active/contacted lead or email."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT DISTINCT domain FROM leads
+                WHERE status IN ('selected', 'drafted', 'sent', 'replied', 'bounced', 'closed')
+                   OR (email IS NOT NULL AND email != '')
+                """
+            ).fetchall()
+        return {str(row["domain"]).strip().lower() for row in rows if row["domain"]}
+
+    def get_leads_ready_for_drafting(
+        self,
+        limit: int = 100,
+        *,
+        one_per_domain: bool = True,
+    ) -> list[Lead]:
+        """Return enriched leads with an email and no existing draft (max 1 per domain)."""
         with self._connect() as conn:
             rows = conn.execute(
                 """
@@ -484,12 +501,29 @@ class LeadRepository:
                   AND NOT EXISTS (
                       SELECT 1 FROM emails e WHERE e.lead_id = l.id
                   )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM emails e2
+                      JOIN leads l2 ON l2.id = e2.lead_id
+                      WHERE l2.domain = l.domain
+                  )
                 ORDER BY l.score DESC, l.funding_date DESC, l.id ASC
                 LIMIT ?
                 """,
                 (LeadStatus.SELECTED.value, limit),
             ).fetchall()
-        return [self._row_to_lead(row) for row in rows]
+        leads = [self._row_to_lead(row) for row in rows]
+        if not one_per_domain:
+            return leads
+        seen_domains: set[str] = set()
+        unique: list[Lead] = []
+        for lead in leads:
+            key = lead.domain.strip().lower()
+            if key and key in seen_domains:
+                continue
+            if key:
+                seen_domains.add(key)
+            unique.append(lead)
+        return unique
 
     def save_email_draft(self, draft: EmailDraft) -> EmailDraft:
         """Persist a Gmail draft record and mark the lead status as drafted."""

@@ -180,11 +180,14 @@ def build_m4_graph(
             if key not in combined_by_key:
                 combined_by_key[key] = lead
 
+        excluded = repo.get_contacted_domains() if cfg.one_lead_per_company else set()
         selected, remaining_backlog = select_leads_with_backlog(
             list(combined_by_key.values()),
             state.budget,
             good_threshold=good_threshold,
             reserve_min_score=cfg.reserve_min_score,
+            excluded_domains=excluded,
+            one_per_domain=cfg.one_lead_per_company,
         )
         return {
             "selected": selected,
@@ -247,7 +250,7 @@ def build_m4_graph(
 
     def draft(state: M4GraphState) -> dict[str, Any]:
         generator = _resolve_draft_generator(state.offline_fixture)
-        ready_leads = repo.get_leads_ready_for_drafting()
+        ready_leads = repo.get_leads_ready_for_drafting(one_per_domain=cfg.one_lead_per_company)
         if progress_fn:
             progress_fn(f"[draft] drafting {len(ready_leads)} email(s)...")
         valid_drafts: list[EmailDraft] = []

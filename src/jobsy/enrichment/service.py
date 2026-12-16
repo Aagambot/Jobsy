@@ -75,14 +75,29 @@ def enrich_leads(
             used_today + max(0, status.daily_remaining),
         )
 
+    enriched_domains: set[str] = set()
+    if settings.one_lead_per_company:
+        with repo._connect() as conn:  # noqa: SLF001
+            rows = conn.execute(
+                "SELECT DISTINCT domain FROM leads WHERE email IS NOT NULL AND email != ''"
+            ).fetchall()
+        enriched_domains = {str(r["domain"]).strip().lower() for r in rows if r["domain"]}
+
     performed_lookup = False
     for lead in leads:
         saved, _ = repo.upsert_lead(lead)
         if saved.id is None:
             continue
 
+        domain_key = saved.domain.strip().lower()
         if saved.email:
             summary.enriched_leads.append(saved)
+            if domain_key:
+                enriched_domains.add(domain_key)
+            continue
+
+        if settings.one_lead_per_company and domain_key and domain_key in enriched_domains:
+            repo.save_selection_results(selected=[], backlog=[], skipped=[saved])
             continue
 
         if settings.require_two_source_founder and saved.founder_source_count < 2:
@@ -139,6 +154,8 @@ def enrich_leads(
         )
         if updated.email:
             summary.enriched_leads.append(updated)
+            if domain_key:
+                enriched_domains.add(domain_key)
         else:
             summary.no_email_leads.append(updated)
 

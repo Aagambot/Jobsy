@@ -92,8 +92,10 @@ def select_leads_with_backlog(
     *,
     good_threshold: int = 70,
     reserve_min_score: int = 90,
+    excluded_domains: set[str] | None = None,
+    one_per_domain: bool = True,
 ) -> tuple[list[Lead], list[Lead]]:
-    """Select up to `budget.total_budget` good leads, enforcing the day-20 reserve.
+    """Select up to `budget.total_budget` good leads, enforcing reserve & 1-per-company cap.
 
     Returns (selected_leads, remaining_backlog_leads).
     """
@@ -102,20 +104,30 @@ def select_leads_with_backlog(
 
     selected: list[Lead] = []
     remaining_backlog: list[Lead] = []
+    seen_domains = {d.lower() for d in (excluded_domains or set()) if d}
     normal_used = 0
 
     for lead in ordered:
+        domain_key = lead.domain.strip().lower()
+        if one_per_domain and domain_key and domain_key in seen_domains:
+            remaining_backlog.append(lead.model_copy(update={"status": LeadStatus.QUEUED}))
+            continue
+
         if len(selected) >= budget.total_budget:
             remaining_backlog.append(lead.model_copy(update={"status": LeadStatus.QUEUED}))
             continue
 
         if lead.score >= reserve_min_score:
             selected.append(lead.model_copy(update={"status": LeadStatus.SELECTED}))
+            if domain_key:
+                seen_domains.add(domain_key)
             continue
 
         if normal_used < budget.normal_budget:
             normal_used += 1
             selected.append(lead.model_copy(update={"status": LeadStatus.SELECTED}))
+            if domain_key:
+                seen_domains.add(domain_key)
         else:
             remaining_backlog.append(lead.model_copy(update={"status": LeadStatus.QUEUED}))
 
