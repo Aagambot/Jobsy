@@ -1,4 +1,4 @@
-Subject: Re: Quick note on {company}'s {stage} round — AI/Backend intern from DJSCE Mumbai
+Subject: Re: AI/Backend/Cloud engineer interested in {company}
 
 Hi {founder_first_name},
 
@@ -6,3 +6,6 @@ Wanted to gently bump my note from last week in case it got buried after the {st
 
 Best,
 Aagam
+linkedin: https://www.linkedin.com/in/aagammehta45
+github: https://github.com/Aagambot
+phone: 7678000211

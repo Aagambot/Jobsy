@@ -3,26 +3,66 @@ candidate:
   degree: "B.Tech in Artificial Intelligence and Data Science"
   college: "Dwarkadas J. Sanghvi College of Engineering (DJSCE)"
   location: "Mumbai"
+
   target_roles:
     - "AI Engineering Intern"
     - "Backend Engineering Intern"
     - "Cloud / ML Systems Intern"
     - "Founding / Junior AI & Backend Engineer"
+
   skills:
     - "Python"
+    - "JavaScript"
+    - "C++"
+    - "SQL"
     - "FastAPI"
+    - "REST APIs"
+    - "LangChain"
     - "LangGraph"
-    - "LLMs & RAG"
-    - "PostgreSQL / SQLite"
+    - "LLMs"
+    - "RAG"
+    - "Agentic AI"
+    - "PostgreSQL"
+    - "MySQL"
+    - "SQLite"
+    - "Neo4j"
+    - "Qdrant"
+    - "FAISS"
+    - "Redis"
+    - "RabbitMQ"
     - "Docker"
-    - "AWS / GCP"
+    - "Terraform"
+    - "AWS"
+    - "AWS Bedrock"
+    - "OpenTelemetry"
+    - "Git"
+
   projects:
-    - name: "Multi-Agent LangGraph Pipeline"
-      tags: ["ai", "llm", "agents", "langgraph", "python", "backend"]
-      summary: "Built stateful LLM workflows with structured extraction, SQLite checkpointing, and deterministic validation."
-    - name: "Cloud-Native Backend Service"
-      tags: ["backend", "cloud", "fastapi", "api", "docker", "data"]
-      summary: "Designed async Python APIs with background job queues, caching, and automated observability."
-    - name: "Applied Data & ML Pipeline"
-      tags: ["data", "ml", "ai", "analytics", "python"]
-      summary: "Implemented end-to-end ingestion, feature scoring, and evaluation loops on real-world noisy text."
+
+    - name: "CodeIntel - Repository Intelligence Platform"
+      tags: ["ai", "backend", "rag", "knowledge-graphs", "fastapi", "neo4j", "code-analysis"]
+      summary: "Built a repository intelligence platform combining AST-based code analysis, Neo4j dependency graphs, vector search, and LLM-powered codebase querying for legacy software modernization."
+
+    - name: "Multi-Agent Financial Intelligence System"
+      tags: ["ai", "agents", "langgraph", "aws", "cloud", "finance", "distributed-systems"]
+      summary: "Architected a five-agent financial intelligence system using Amazon Bedrock Nova Pro, AWS Lambda, SQS, and Aurora Serverless, with observability through Langfuse and CloudWatch."
+
+    - name: "AgentBus - Shared Memory for Multi-Agent Systems"
+      tags: ["ai", "agents", "langchain", "langgraph", "rag", "python", "llm-infrastructure"]
+      summary: "Built a shared memory layer for LangGraph and LangChain agents using hybrid BM25 and vector retrieval, reducing inter-agent handoff tokens by 62–65% while maintaining task-success parity."
+
+    - name: "Contract Intelligence Assistant"
+      tags: ["ai", "rag", "nlp", "information-retrieval", "faiss", "python"]
+      summary: "Built a contract retrieval assistant using BM25, FAISS, and Sentence Transformers, combining hybrid retrieval and Reciprocal Rank Fusion with abstention mechanisms for reliable document-grounded responses."
+
+    - name: "AI Hotel Chatbot"
+      tags: ["ai", "llm", "backend", "conversational-ai", "workflow-automation"]
+      summary: "Built a conversational hotel operations assistant combining deterministic workflows and LLM-based responses, with role-aware authorization, input validation, and dynamic menus; achieved 94% task completion."
+
+    - name: "KnightSpeak - Multilingual Chess Assistant"
+      tags: ["ai", "chess", "llm", "speech-ai", "python", "multimodal"]
+      summary: "Integrated Stockfish chess analysis with Gemini Flash 2.5 and multilingual text-to-speech using XTTS to deliver conversational chess explanations."
+
+    - name: "ERP-Next-Modernizer"
+      tags: ["ai", "erp", "llm", "legacy-modernization", "business-process-automation"]
+      summary: "Built an AI-assisted ERP modernization workflow for business-process analysis and legacy-system transformation, achieving 80% business-rule accuracy and reducing hallucinations by 32% in evaluation."
