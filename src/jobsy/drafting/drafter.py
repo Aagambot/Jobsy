@@ -17,8 +17,8 @@ from jobsy.models import DraftPersonalization, EmailDraft, Lead
 _DRAFT_SYSTEM_PROMPT = """You write a concise, grounded 1-2 sentence personalized observation
 for a cold outreach email from a final-year B.Tech AI & Data Science student to a startup founder.
 Rules:
-- Highlight something unique or specific about the startup's product, technology, architecture, or problem space.
-- NEVER congratulate the founder and NEVER mention their funding, round, raise amount, valuation, or investors.
+- Highlight something unique about the startup's product, tech, or problem space.
+- NEVER congratulate the founder or mention funding, round, raise amount, or investors.
 - Use ONLY facts explicitly stated in the provided Source Text (company site + article).
 - Do NOT invent metrics, customers, or features not in Source Text.
 - Provide `cited_quotes`: verbatim substrings from Source Text backing every claim.
