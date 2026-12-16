@@ -17,7 +17,9 @@ from jobsy.models import DraftPersonalization, EmailDraft, Lead
 _DRAFT_SYSTEM_PROMPT = """You write a concise, grounded 1-2 sentence personalized observation
 for a cold outreach email from a final-year B.Tech AI & Data Science student to a startup founder.
 Rules:
-- Use ONLY facts explicitly stated in the provided Source Text (funding article + company site).
+- Highlight something unique or specific about the startup's product, technology, architecture, or problem space.
+- NEVER congratulate the founder and NEVER mention their funding, round, raise amount, valuation, or investors.
+- Use ONLY facts explicitly stated in the provided Source Text (company site + article).
 - Do NOT invent metrics, customers, or features not in Source Text.
 - Provide `cited_quotes`: verbatim substrings from Source Text backing every claim.
 - If any part cannot be cited verbatim, put it in `ungrounded_claims` instead.
@@ -40,10 +42,7 @@ class LLMPersonalizationGenerator:
 
     def generate(self, lead: Lead, source_text: str) -> DraftPersonalization:
         prompt = (
-            f"Company: {lead.company}\n"
-            f"Stage: {lead.stage}\n"
-            f"Founder: {lead.founder_name}\n\n"
-            f"Source Text:\n{source_text}"
+            f"Company: {lead.company}\nFounder: {lead.founder_name}\n\nSource Text:\n{source_text}"
         )
         res = self._structured.invoke(
             [
@@ -59,15 +58,21 @@ class LLMPersonalizationGenerator:
 class OfflinePersonalizationGenerator:
     """Deterministic source-grounded observation builder for offline/fixture runs."""
 
+    _FUNDING_TAIL_RE = re.compile(
+        r",?\s*(?:has\s+)?(?:raised|raising|secured|bagged|snagged)\b.*",
+        re.IGNORECASE,
+    )
+
     def generate(self, lead: Lead, source_text: str) -> DraftPersonalization:
         snippet = lead.summary.strip() or source_text.strip()
         snippet = " ".join(snippet.split())
-        if len(snippet) > 160:
-            snippet = snippet[:157].rsplit(" ", 1)[0] + "..."
-        quote = snippet[:60] if snippet else lead.company
-        observation = (
-            f"I was especially interested to read about how {lead.company} is building: {snippet}"
-        )
+        snippet = self._FUNDING_TAIL_RE.sub("", snippet).strip(" ,.;:")
+        if len(snippet) > 150:
+            snippet = snippet[:147].rsplit(" ", 1)[0] + "..."
+        if not snippet:
+            snippet = lead.company
+        quote = snippet[:60]
+        observation = f"I was drawn to what {lead.company} is building around {snippet}."
         return DraftPersonalization(
             personalized_observation=observation,
             cited_quotes=[quote] if quote else [],

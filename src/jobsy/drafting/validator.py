@@ -11,6 +11,22 @@ _PLACEHOLDER_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\[[A-Z0-9 _-]{3,}\]"),
 )
 
+_FORBIDDEN_OBSERVATION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bcongrat(?:s|ulations?)\b", re.IGNORECASE), "congratulations"),
+    (
+        re.compile(r"\b(?:raised|raising|secured|bagged|snagged)\b", re.IGNORECASE),
+        "funding announcement",
+    ),
+    (
+        re.compile(r"\b(?:seed|pre-seed|series\s+[a-d]|funding)\s+round\b", re.IGNORECASE),
+        "funding round",
+    ),
+    (
+        re.compile(r"\b(?:valuation|led by|investors?)\b", re.IGNORECASE),
+        "funding/investor mention",
+    ),
+)
+
 
 def count_words(text: str) -> int:
     """Count whitespace-separated words in email body."""
@@ -59,6 +75,10 @@ def validate_email_draft(
 
     if not draft.personalized_observation.strip():
         errors.append("Personalized observation is empty.")
+    else:
+        for pattern, label in _FORBIDDEN_OBSERVATION_PATTERNS:
+            if pattern.search(draft.personalized_observation):
+                errors.append(f"Personalized observation must focus on product/tech, not {label}.")
 
     if require_citations and not draft.cited_quotes:
         errors.append("LLM draft has no cited source quotes.")

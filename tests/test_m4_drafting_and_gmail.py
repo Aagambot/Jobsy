@@ -331,3 +331,29 @@ def test_one_per_domain_limits_multi_founder_company_to_single_outreach(tmp_path
         )
     )
     assert repo.get_leads_ready_for_drafting(one_per_domain=True) == []
+
+
+def test_validator_rejects_congrats_and_funding_mentions() -> None:
+    lead = Lead(
+        id=1,
+        company="KalaAI",
+        domain="kalaai.in",
+        founder_name="Rohan Mehta",
+        email="rohan@kalaai.in",
+        stage="seed",
+        summary="KalaAI builds multi-agent finance workflows.",
+    )
+    bad_obs = EmailDraft(
+        lead_id=1,
+        to_email="rohan@kalaai.in",
+        subject="AI/Backend/Cloud intern/engineer interested in KalaAI",
+        body="Hi Rohan,\n\nCongrats on KalaAI raising $2.5M in your seed round!",
+        personalized_observation="Congrats on KalaAI raising $2.5M in your seed round!",
+        cited_quotes=["KalaAI"],
+    )
+    res = validate_email_draft(bad_obs, lead, source_text=lead.summary)
+    assert res.is_valid is False
+    joined = " | ".join(res.errors)
+    assert "congratulations" in joined
+    assert "funding announcement" in joined
+    assert "funding round" in joined
