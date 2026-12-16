@@ -8,6 +8,8 @@ An automated, credit-safe cold outreach pipeline built with **LangGraph** and **
 
 ## Architecture
 
+![Jobsy Architecture](jobsy_architecture.drawio.png)
+
 Jobsy runs two LangGraph workflows backed by SQLite (`data/jobsy.db`) and `SqliteSaver` checkpoints (`data/checkpoints.db`):
 
 1. **Main Outreach Graph (`src/jobsy/graph/m4_pipeline.py`):**
